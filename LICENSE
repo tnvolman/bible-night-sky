@@ -1,0 +1,10 @@
+Bible Night Sky
+Copyright (c) 2026 Michael McClanahan (@tnvolman). All rights reserved.
+
+Third-party material included in this folder keeps its own terms:
+- Scripture text: King James Bible (1769). Public domain.
+  Source file: github.com/scrollmapper/bible_databases (formats/json/KJV.json).
+- Cross-references: OpenBible.info Cross References (https://www.openbible.info/labs/cross-references/),
+  derived from the Treasury of Scripture Knowledge. Licensed CC BY (Creative Commons Attribution).
+  Changes made: kept links with 10+ votes, ranges reduced to their first verse, merged both directions into one undirected link.
+- three.js r160 (vendor/three.module.min.js, vendor/OrbitControls.js): MIT License, see vendor/three-LICENSE.

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#02030a">
+<meta name="author" content="Michael McClanahan (@tnvolman)">
+<title>Bible Night Sky</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three.module.min.js",
+  "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
+} }
+</script>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<div id="depart" aria-hidden="true"></div>
+<div id="labels"></div>
+<div id="loading"><div class="title">Bible Night Sky</div><div id="loadmsg">Gathering the stars…</div></div>
+
+<header id="top">
+  <form id="searchform" autocomplete="off">
+    <input id="q" type="search" placeholder="John 3:16, Psalm 23, or a word…" enterkeyhint="search" aria-label="Search a reference or a word">
+  </form>
+  <button id="wander" title="Fly to a well-connected verse">Wander</button>
+  <button id="home" title="Back to the whole sky">Sky</button>
+  <div id="results" hidden></div>
+</header>
+
+<aside id="panel" hidden>
+  <button id="close" aria-label="Close">×</button>
+  <blockquote id="vtext"></blockquote>
+  <div id="vref"></div>
+  <div class="row">
+    <button id="speak">▶ Read aloud</button>
+    <button id="prev" aria-label="Previous verse">‹</button>
+    <button id="next" aria-label="Next verse">›</button>
+  </div>
+  <div id="linkhead"></div>
+  <ul id="links"></ul>
+  <details id="voicebox">
+    <summary>Voice</summary>
+    <select id="voice"></select>
+    <p class="hint">Best voices are chosen first (Natural, Neural, Premium, Enhanced). On iPhone, download one in Settings › Accessibility › Spoken Content › Voices.</p>
+  </details>
+  <p id="halllink"><a href="https://tnvolman-logos.vercel.app" target="_blank" rel="noopener">Living Library</a></p>
+</aside>
+
+<div id="help">Drag to orbit · pinch or scroll to zoom · tap a star</div>
+<footer id="credit">
+  Scripture from the King James Bible (1769). Public domain.
+  Cross-references from <a href="https://www.openbible.info/labs/cross-references/" target="_blank" rel="noopener">OpenBible.info</a> (CC BY), derived from the Treasury of Scripture Knowledge.
+  <a href="https://tnvolman-logos.vercel.app" target="_blank" rel="noopener">Living Library</a>.
+  Made by Michael McClanahan (@tnvolman).
+</footer>
+<script type="module" src="app.js"></script>
+<script>
+(function () {
+  function reduced() {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+  function leaveToHall(event) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
+    event.preventDefault();
+    var href = event.currentTarget.href;
+    if (reduced()) {
+      window.location.assign(href);
+      return;
+    }
+    document.body.classList.add("leaving");
+    window.setTimeout(function () {
+      window.location.assign(href);
+    }, 900);
+  }
+  document.querySelectorAll('a[href="https://tnvolman-logos.vercel.app"]').forEach(function (link) {
+    link.addEventListener("click", leaveToHall);
+  });
+})();
+</script>
+</body>
+</html>

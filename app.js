@@ -1,0 +1,461 @@
+// Bible Night Sky — © 2026 Michael McClanahan (@tnvolman)
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = (s) => document.querySelector(s);
+const sky = (window.__sky = { ready: false, errors: [] });
+const isPhone = matchMedia('(max-width: 640px)').matches || /iPhone|Android/i.test(navigator.userAgent);
+
+// ---------- data ----------
+const [bible, linkBuf] = await Promise.all([
+  fetch('data/bible.json').then((r) => r.json()),
+  fetch('data/links.bin').then((r) => r.arrayBuffer()),
+]);
+const { books, text } = bible;
+const N = text.length;
+const NT = 39; // Matthew
+const vBook = new Uint8Array(N), vCh = new Uint16Array(N), vVs = new Uint16Array(N);
+const bookStart = [], chStart = [];
+{
+  let i = 0;
+  books.forEach((b, bi) => {
+    bookStart.push(i);
+    const cs = [];
+    b.chapters.forEach((n, ci) => { cs.push(i); for (let v = 1; v <= n; v++) { vBook[i] = bi; vCh[i] = ci + 1; vVs[i] = v; i++; } });
+    chStart.push(cs);
+  });
+}
+const refName = (b) => (b === 18 ? 'Psalm' : books[b].name); // "Psalm 23:1", but the region label stays "Psalms"
+const refOf = (k) => `${refName(vBook[k])} ${vCh[k]}:${vVs[k]}`;
+
+const L = new Uint16Array(linkBuf);
+const M = L.length / 3;
+const deg = new Uint16Array(N);
+for (let j = 0; j < M; j++) { deg[L[3 * j]]++; deg[L[3 * j + 1]]++; }
+const adjStart = new Uint32Array(N + 1);
+for (let k = 0; k < N; k++) adjStart[k + 1] = adjStart[k] + deg[k];
+const adj = new Uint16Array(2 * M), fill = adjStart.slice(0, N);
+for (let j = 0; j < M; j++) { const a = L[3 * j], b = L[3 * j + 1]; adj[fill[a]++] = b; adj[fill[b]++] = a; } // votes-desc order kept
+const neighbors = (k) => adj.subarray(adjStart[k], adjStart[k + 1]);
+
+// ---------- layout: one spiral arm, Genesis at the core, Revelation at the rim ----------
+function hash(n) { n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n ^= n >>> 4; n = Math.imul(n, 0x27d4eb2d); n ^= n >>> 15; return (n >>> 0) / 4294967296; }
+function gauss(k, s) { const u = Math.max(1e-7, hash(k * 4 + s * 131071 + 1)), v = hash(k * 4 + s * 131071 + 2); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.283185307 * v); }
+const pos = new Float32Array(N * 3);
+{
+  const cum = new Float32Array(N); let u = 0;
+  for (let k = 0; k < N; k++) {
+    if (k > 0) { u += 1; if (vVs[k] === 1) u += 4; if (bookStart[vBook[k]] === k) u += 90; }
+    cum[k] = u;
+  }
+  const total = u, R0 = 34, R1 = 320, TH = Math.PI * 2 * 1.7, c = (R1 - R0) / TH, STEPS = 6000;
+  const sTab = new Float32Array(STEPS + 1);
+  for (let i = 1; i <= STEPS; i++) { const t = (i - 0.5) / STEPS * TH, r = R0 + c * t; sTab[i] = sTab[i - 1] + Math.hypot(r, c) * TH / STEPS; }
+  const S = sTab[STEPS];
+  for (let k = 0; k < N; k++) {
+    const f = cum[k] / total, target = f * S;
+    let lo = 0, hi = STEPS; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (sTab[m] < target) lo = m; else hi = m; }
+    const th = (lo + (target - sTab[lo]) / Math.max(1e-6, sTab[hi] - sTab[lo])) / STEPS * TH;
+    const r = R0 + c * th, w = 3.2 + 13 * f;
+    const rr = r + gauss(k, 1) * w, along = gauss(k, 2) * w * 0.35 / r;
+    const a = th + along;
+    pos[3 * k] = rr * Math.cos(a);
+    pos[3 * k + 1] = gauss(k, 3) * w * 0.22 * (1 - 0.4 * f);
+    pos[3 * k + 2] = rr * Math.sin(a);
+  }
+}
+const P = (k, v = new THREE.Vector3()) => v.set(pos[3 * k], pos[3 * k + 1], pos[3 * k + 2]);
+
+// ---------- colors ----------
+const col = new Float32Array(N * 3), size = new Float32Array(N);
+{
+  const cc = new THREE.Color();
+  for (let k = 0; k < N; k++) {
+    const b = vBook[k], nt = b >= NT;
+    const h = nt ? 0.585 + 0.035 * Math.sin(b * 1.9) : 0.095 + 0.035 * Math.sin(b * 1.7);
+    const s = nt ? 0.55 : 0.75, l = 0.55 + 0.25 * hash(k * 7 + 3);
+    cc.setHSL(h, s, l);
+    col.set([cc.r, cc.g, cc.b], 3 * k);
+    size[k] = 0.55 + 0.42 * Math.log2(1 + deg[k]);
+  }
+}
+
+// ---------- three ----------
+const canvas = $('#sky');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, isPhone ? 2 : 1.75));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02030a);
+const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 6000);
+const HOME_C = new THREE.Vector3(0, 470, 330), HOME_T = new THREE.Vector3(0, 0, 0);
+camera.position.copy(HOME_C);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.dampingFactor = 0.07;
+controls.minDistance = 3; controls.maxDistance = 1600; controls.rotateSpeed = 0.6;
+controls.zoomSpeed = 1.1;
+
+const uniforms = { uScale: { value: 1 }, uTime: { value: 0 } };
+const starVS = `
+attribute float aSize; attribute vec3 aColor; uniform float uScale; uniform float uTime; uniform float uBoost;
+varying vec3 vColor;
+void main(){
+  vec4 mv = modelViewMatrix * vec4(position,1.0);
+  float tw = 0.85 + 0.15*sin(uTime*1.3 + position.x*12.9898 + position.z*78.233);
+  gl_PointSize = clamp(aSize*uScale/-mv.z, 2.0, 70.0) * (1.0 + uBoost*0.25*sin(uTime*3.0));
+  vColor = aColor*tw;
+  gl_Position = projectionMatrix*mv;
+}`;
+const starFS = `
+varying vec3 vColor;
+void main(){
+  vec2 c = gl_PointCoord-0.5; float d = length(c)*2.0; if(d>1.0) discard;
+  float glow = exp(-d*d*5.0); float core = smoothstep(0.32,0.0,d);
+  gl_FragColor = vec4(vColor*(glow*0.75 + core*0.9), 1.0);
+}`;
+function starMaterial(boost = 0) {
+  return new THREE.ShaderMaterial({ uniforms: { ...uniforms, uBoost: { value: boost } }, vertexShader: starVS, fragmentShader: starFS, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+}
+function pointsGeom(p, c, s) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(c, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(s, 1));
+  return g;
+}
+const stars = new THREE.Points(pointsGeom(pos, col, size), starMaterial());
+stars.frustumCulled = false;
+scene.add(stars);
+
+// faint background dust (not verses) and the galactic core glow
+{
+  const n = 4000, p = new Float32Array(n * 3), c = new Float32Array(n * 3), s = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const r = 1400 + 900 * hash(i * 9 + 1), t = 6.283 * hash(i * 9 + 2), z = 2 * hash(i * 9 + 3) - 1, q = Math.sqrt(1 - z * z);
+    p.set([r * q * Math.cos(t), r * z, r * q * Math.sin(t)], 3 * i);
+    const l = 0.25 + 0.35 * hash(i * 9 + 4); c.set([l * 0.9, l * 0.92, l], 3 * i); s[i] = 3 + 4 * hash(i * 9 + 5);
+  }
+  const dust = new THREE.Points(pointsGeom(p, c, s), starMaterial()); dust.frustumCulled = false; scene.add(dust);
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const x = cv.getContext('2d'), g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,236,200,0.55)'); g.addColorStop(0.25, 'rgba(255,200,140,0.18)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const core = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  core.scale.set(150, 150, 1); scene.add(core);
+}
+
+const lineGain = { value: 1 };
+// cross-reference arcs: every shipped link drawn as a faint bridge of light
+const SEG = isPhone ? 4 : 6;
+let lineVerts = 0;
+{
+  const lp = new Float32Array(M * SEG * 2 * 3), lc = new Float32Array(M * SEG * 2 * 3);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), m = new THREE.Vector3(), q = new THREE.Vector3(), prev = new THREE.Vector3();
+  let o = 0;
+  for (let j = 0; j < M; j++) {
+    const ia = L[3 * j], ib = L[3 * j + 1], votes = L[3 * j + 2];
+    P(ia, a); P(ib, b);
+    const d = a.distanceTo(b);
+    m.addVectors(a, b).multiplyScalar(0.5); m.y += d * 0.14;
+    const br = Math.min(0.04, 0.006 + 0.0003 * votes);
+    prev.copy(a);
+    for (let s = 1; s <= SEG; s++) {
+      const t = s / SEG, u = 1 - t;
+      q.set(u * u * a.x + 2 * u * t * m.x + t * t * b.x, u * u * a.y + 2 * u * t * m.y + t * t * b.y, u * u * a.z + 2 * u * t * m.z + t * t * b.z);
+      const t0 = (s - 1) / SEG;
+      for (const [pt, tt] of [[prev, t0], [q, t]]) {
+        lp[o] = pt.x; lp[o + 1] = pt.y; lp[o + 2] = pt.z;
+        for (let ch = 0; ch < 3; ch++) lc[o + ch] = (col[3 * ia + ch] * (1 - tt) + col[3 * ib + ch] * tt) * br;
+        o += 3;
+      }
+      prev.copy(q);
+    }
+  }
+  lineVerts = o / 3;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(lc, 3));
+  // fade lines that pass close to the camera so zoomed-in views stay clean
+  const lines = new THREE.LineSegments(g, new THREE.ShaderMaterial({
+    uniforms: { uGain: lineGain },
+    vertexShader: `varying vec3 vC; varying float vD; void main(){ vC=color; vec4 mv=modelViewMatrix*vec4(position,1.0); vD=-mv.z; gl_Position=projectionMatrix*mv; }`,
+    fragmentShader: `uniform float uGain; varying vec3 vC; varying float vD; void main(){ float f=clamp((vD-8.0)/160.0,0.0,1.0); gl_FragColor=vec4(vC*uGain*f,1.0); }`,
+    vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+  lines.frustumCulled = false;
+  scene.add(lines);
+}
+
+// highlight layers (selected verse paths, search constellation)
+const pathMat = new THREE.ShaderMaterial({
+  uniforms,
+  vertexShader: `attribute vec3 aColor; attribute float aT; varying vec3 vC; varying float vT;
+    void main(){ vC=aColor; vT=aT; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `,
+  fragmentShader: `uniform float uTime; varying vec3 vC; varying float vT;
+    void main(){ float p = fract(vT*1.5 - uTime*0.45); float pulse = smoothstep(0.82,1.0,p)*1.6; gl_FragColor=vec4(vC*(0.55+pulse),1.0);} `,
+  blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+});
+const pathLines = new THREE.LineSegments(new THREE.BufferGeometry(), pathMat); pathLines.frustumCulled = false; scene.add(pathLines);
+const litStars = new THREE.Points(new THREE.BufferGeometry(), starMaterial(1)); litStars.frustumCulled = false; scene.add(litStars);
+const searchStars = new THREE.Points(new THREE.BufferGeometry(), starMaterial(0.6)); searchStars.frustumCulled = false; scene.add(searchStars);
+
+// book labels
+const labelsEl = $('#labels');
+const labels = books.map((b, bi) => {
+  const s = bookStart[bi], e = bi + 1 < books.length ? bookStart[bi + 1] : N;
+  const c = new THREE.Vector3(); for (let k = s; k < e; k++) c.add(P(k, new THREE.Vector3()));
+  c.multiplyScalar(1 / (e - s)); c.y += 6;
+  const el = document.createElement('div'); el.className = 'lbl' + (bi >= NT ? ' nt' : ''); el.textContent = b.name;
+  labelsEl.appendChild(el);
+  return { el, c, n: e - s };
+});
+
+// ---------- interaction ----------
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  uniforms.uScale.value = renderer.getPixelRatio() * h / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+}
+let offsetOn = false;
+function setOffset(on) {
+  offsetOn = on;
+  if (on && innerWidth <= 640) camera.setViewOffset(innerWidth, innerHeight, 0, innerHeight * 0.2, innerWidth, innerHeight);
+  else camera.clearViewOffset();
+}
+addEventListener('resize', () => { resize(); setOffset(offsetOn); }); resize();
+
+let fly = null;
+function flyTo(target, dist = 34) {
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-6) dir.set(0, 0.6, 1);
+  dir.normalize();
+  if (dir.y < 0.25) { dir.y = 0.35; dir.normalize(); }
+  fly = { t0: performance.now(), fromT: controls.target.clone(), toT: target.clone(), fromC: camera.position.clone(), toC: target.clone().add(dir.multiplyScalar(dist)) };
+  fly.lift = Math.min(260, fly.fromT.distanceTo(fly.toT) * 0.35);
+  fly.dur = 900 + Math.min(1500, fly.fromT.distanceTo(fly.toT) * 3);
+  controls.enabled = false;
+}
+function flyHome() { fly = { t0: performance.now(), fromT: controls.target.clone(), toT: HOME_T.clone(), fromC: camera.position.clone(), toC: HOME_C.clone(), lift: 0, dur: 1600 }; controls.enabled = false; }
+
+let selected = -1;
+function select(k, travel = true) {
+  selected = k;
+  const nb = neighbors(k);
+  // glowing paths
+  const SEGH = 28, n = nb.length;
+  const lp = new Float32Array(n * SEGH * 6), lc = new Float32Array(n * SEGH * 6), lt = new Float32Array(n * SEGH * 2);
+  const a = P(k), b = new THREE.Vector3(), m = new THREE.Vector3(), q = new THREE.Vector3(), prev = new THREE.Vector3();
+  let o = 0, ot = 0;
+  for (let i = 0; i < n; i++) {
+    P(nb[i], b); const d = a.distanceTo(b);
+    m.addVectors(a, b).multiplyScalar(0.5); m.y += d * 0.2;
+    prev.copy(a);
+    for (let s = 1; s <= SEGH; s++) {
+      const t = s / SEGH, u = 1 - t;
+      q.set(u * u * a.x + 2 * u * t * m.x + t * t * b.x, u * u * a.y + 2 * u * t * m.y + t * t * b.y, u * u * a.z + 2 * u * t * m.z + t * t * b.z);
+      for (const [pt, tt] of [[prev, (s - 1) / SEGH], [q, t]]) {
+        lp.set([pt.x, pt.y, pt.z], o);
+        for (let ch = 0; ch < 3; ch++) lc[o + ch] = 0.35 * (1 - tt) + col[3 * nb[i] + ch] * tt * 1.0 + 0.25;
+        lt[ot++] = tt; o += 3;
+      }
+      prev.copy(q);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(lc, 3));
+  g.setAttribute('aT', new THREE.BufferAttribute(lt, 1));
+  pathLines.geometry.dispose(); pathLines.geometry = g;
+  // lit stars
+  const sp = new Float32Array((n + 1) * 3), sc = new Float32Array((n + 1) * 3), ss = new Float32Array(n + 1);
+  sp.set(a.toArray(), 0); sc.set([1.3, 1.25, 1.1], 0); ss[0] = 4.5;
+  for (let i = 0; i < n; i++) { sp.set(P(nb[i]).toArray(), 3 * i + 3); sc.set([col[3 * nb[i]] * 1.4 + 0.2, col[3 * nb[i] + 1] * 1.4 + 0.2, col[3 * nb[i] + 2] * 1.4 + 0.2], 3 * i + 3); ss[i + 1] = 2.6; }
+  litStars.geometry.dispose(); litStars.geometry = pointsGeom(sp, sc, ss);
+  lineGain.value = 0.45;
+  showPanel(k); setOffset(true);
+  if (travel) flyTo(a);
+  history.replaceState(null, '', '#' + encodeURIComponent(refOf(k)).replace(/%20/g, '+'));
+}
+function clearSelection() {
+  selected = -1; lineGain.value = 1; $('#panel').hidden = true; setOffset(false); stopSpeaking();
+  pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
+  litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
+  history.replaceState(null, '', location.pathname);
+}
+
+function snippet(s, n = 90) { return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s; }
+function showPanel(k) {
+  stopSpeaking();
+  $('#panel').hidden = false;
+  $('#vtext').textContent = text[k];
+  $('#vref').textContent = '— ' + refOf(k);
+  const nb = neighbors(k);
+  $('#linkhead').textContent = nb.length ? `Connected verses · ${nb.length}` : 'No strongly-voted cross-references';
+  const ul = $('#links'); ul.replaceChildren();
+  for (const j of nb) {
+    const li = document.createElement('li');
+    const b = document.createElement('b'); b.textContent = refOf(j);
+    const sp = document.createElement('span'); sp.textContent = snippet(text[j]);
+    li.append(b, sp); li.onclick = () => select(j); ul.appendChild(li);
+  }
+  $('#panel').scrollTop = 0;
+}
+$('#close').onclick = clearSelection;
+$('#prev').onclick = () => selected > 0 && select(selected - 1);
+$('#next').onclick = () => selected >= 0 && selected < N - 1 && select(selected + 1);
+$('#home').onclick = () => { clearSelection(); clearSearch(); flyHome(); };
+$('#wander').onclick = () => {
+  let k; do { k = Math.floor(Math.random() * N); } while (deg[k] < 6);
+  clearSearch(); select(k);
+};
+
+// picking: nearest projected star to the tap
+const vp = new THREE.Matrix4();
+function pick(cx, cy) {
+  vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const e = vp.elements, w = innerWidth, h = innerHeight;
+  let best = -1, bestD = (isPhone ? 26 : 18) ** 2;
+  const test = (k, bonus) => {
+    const x = pos[3 * k], y = pos[3 * k + 1], z = pos[3 * k + 2];
+    const cw = e[3] * x + e[7] * y + e[11] * z + e[15]; if (cw <= 0.1) return;
+    const sx = ((e[0] * x + e[4] * y + e[8] * z + e[12]) / cw * 0.5 + 0.5) * w;
+    const sy = (1 - ((e[1] * x + e[5] * y + e[9] * z + e[13]) / cw * 0.5 + 0.5)) * h;
+    const d = ((sx - cx) ** 2 + (sy - cy) ** 2) * bonus;
+    if (d < bestD) { bestD = d; best = k; }
+  };
+  if (selected >= 0) for (const j of neighbors(selected)) test(j, 0.35); // connected stars are easier to hit
+  for (let k = 0; k < N; k++) test(k, 1);
+  return best;
+}
+let down = null;
+canvas.addEventListener('pointerdown', (ev) => { down = { x: ev.clientX, y: ev.clientY, t: performance.now() }; $('#help').style.opacity = 0; });
+canvas.addEventListener('pointerup', (ev) => {
+  if (!down) return; const moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y), dt = performance.now() - down.t; down = null;
+  if (moved > 8 || dt > 600) return;
+  $('#results').hidden = true;
+  const k = pick(ev.clientX, ev.clientY);
+  if (k >= 0) select(k);
+});
+
+// ---------- search ----------
+const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+const ALIAS = { psalm: 18, ps: 18, pss: 18, songofsongs: 21, song: 21, canticles: 21, revelations: 65, rev: 65, jn: 42, mt: 39, mk: 40, lk: 41, jhn: 42, phil: 49, phlm: 56, philemon: 56, judg: 6, jas: 58 };
+const bookKeys = books.map((b) => norm(b.name));
+function findBook(s) {
+  s = norm(s.replace(/^(i{1,3})\s+(?=[a-z])/i, (m, r) => r.length + ' ')); if (!s) return -1;
+  if (s in ALIAS) return ALIAS[s];
+  let i = bookKeys.indexOf(s); if (i >= 0) return i;
+  i = bookKeys.findIndex((k) => k.startsWith(s)); return i;
+}
+function parseRef(q) {
+  const m = q.trim().match(/^((?:[1-3]|i{1,3})?\s*[a-z][a-z .]*?)\s*(\d+)(?:\s*[:.]\s*(\d+))?$/i);
+  if (!m) return -1;
+  const b = findBook(m[1]); if (b < 0) return -1;
+  const c = +m[2], v = m[3] ? +m[3] : 1;
+  if (c < 1 || c > books[b].chapters.length || v < 1 || v > books[b].chapters[c - 1]) return -1;
+  return chStart[b][c - 1] + v - 1;
+}
+sky.parseRef = parseRef;
+function clearSearch() { $('#results').hidden = true; searchStars.geometry.dispose(); searchStars.geometry = new THREE.BufferGeometry(); }
+function search(q) {
+  q = q.trim(); if (!q) { clearSearch(); return { kind: 'none' }; }
+  const k = parseRef(q);
+  if (k >= 0) { clearSearch(); select(k); $('#q').blur(); return { kind: 'ref', k }; }
+  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`\\b${esc}\\b`, 'i');
+  const hits = []; for (let i = 0; i < N; i++) if (re.test(text[i])) hits.push(i);
+  const box = $('#results'); box.replaceChildren(); box.hidden = false;
+  const meta = document.createElement('div'); meta.className = 'meta';
+  meta.textContent = hits.length ? `“${q}” shines in ${hits.length.toLocaleString()} verse${hits.length > 1 ? 's' : ''}${hits.length > 80 ? ' · showing the first 80' : ''}` : `No verse or reference matches “${q}”.`;
+  box.appendChild(meta);
+  for (const i of hits.slice(0, 80)) {
+    const d = document.createElement('div'); d.className = 'item';
+    const b = document.createElement('b'); b.textContent = refOf(i);
+    const sp = document.createElement('span'); sp.textContent = snippet(text[i], 110);
+    d.append(b, sp); d.onclick = () => { box.hidden = true; select(i); }; box.appendChild(d);
+  }
+  // light the word's constellation across the sky
+  const lit = hits.slice(0, 6000), sp = new Float32Array(lit.length * 3), sc = new Float32Array(lit.length * 3), ss = new Float32Array(lit.length);
+  lit.forEach((i, j) => { sp.set([pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]], 3 * j); sc.set([1.0, 0.85, 0.55], 3 * j); ss[j] = 2.4; });
+  searchStars.geometry.dispose(); searchStars.geometry = pointsGeom(sp, sc, ss);
+  return { kind: 'word', hits: hits.length };
+}
+$('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
+$('#q').addEventListener('input', () => { if (!$('#q').value) clearSearch(); });
+
+// ---------- read aloud ----------
+const synth = window.speechSynthesis;
+const NOVELTY = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley)\b/i;
+function voiceScore(v) {
+  let s = 0; const n = v.name;
+  if (/natural|neural/i.test(n)) s += 100;
+  if (/premium/i.test(n)) s += 90;
+  if (/enhanced/i.test(n)) s += 80;
+  if (/siri/i.test(n)) s += 60;
+  if (/^google/i.test(n)) s += 45;
+  if (/online/i.test(n)) s += 30;
+  if (!v.localService) s += 10;
+  if (/compact|espeak|robot/i.test(n)) s -= 80;
+  if (NOVELTY.test(n)) s -= 300;
+  const lang = (v.lang || '').toLowerCase(), want = (navigator.language || 'en-US').toLowerCase();
+  if (lang === want) s += 20; else if (lang.startsWith('en')) s += 10; else s -= 500;
+  return s;
+}
+let voices = [];
+function loadVoices() {
+  if (!synth) return;
+  voices = synth.getVoices().filter((v) => /^en/i.test(v.lang)).sort((a, b) => voiceScore(b) - voiceScore(a));
+  const sel = $('#voice'); sel.replaceChildren();
+  for (const v of voices) { const o = document.createElement('option'); o.value = v.name; o.textContent = `${v.name} (${v.lang})`; sel.appendChild(o); }
+  const saved = localStorage.getItem('sky.voice');
+  if (saved && voices.some((v) => v.name === saved)) sel.value = saved;
+  sky.voices = voices.map((v) => v.name);
+}
+if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
+$('#voice').onchange = (e) => localStorage.setItem('sky.voice', e.target.value);
+function stopSpeaking() { synth?.cancel(); $('#speak').classList.remove('on'); $('#speak').textContent = '▶ Read aloud'; }
+$('#speak').onclick = () => {
+  if (!synth) { $('#speak').textContent = 'Read aloud is not supported here'; return; }
+  if (synth.speaking) { stopSpeaking(); return; }
+  if (selected < 0) return;
+  const b = refName(vBook[selected]);
+  const u = new SpeechSynthesisUtterance(`${text[selected]} … ${b}, chapter ${vCh[selected]}, verse ${vVs[selected]}.`);
+  const v = voices.find((x) => x.name === $('#voice').value) || voices[0];
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = 0.93; u.pitch = 1.0;
+  u.onend = u.onerror = () => stopSpeaking();
+  $('#speak').classList.add('on'); $('#speak').textContent = '■ Stop';
+  synth.speak(u);
+};
+
+// ---------- loop ----------
+const tmp = new THREE.Vector3();
+function frame(now) {
+  uniforms.uTime.value = now / 1000;
+  if (fly) {
+    const t = Math.min(1, (now - fly.t0) / fly.dur), e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+    controls.target.lerpVectors(fly.fromT, fly.toT, e);
+    camera.position.lerpVectors(fly.fromC, fly.toC, e); camera.position.y += Math.sin(Math.PI * e) * fly.lift;
+    camera.lookAt(controls.target);
+    if (t >= 1) { fly = null; controls.enabled = true; }
+  } else controls.update();
+  // labels
+  const camDist = camera.position.distanceTo(controls.target), w = innerWidth, h = innerHeight;
+  for (const l of labels) {
+    tmp.copy(l.c).project(camera);
+    const d = camera.position.distanceTo(l.c);
+    const big = Math.sqrt(l.n) * 9; // bigger books stay labelled from farther away
+    let op = tmp.z < 1 ? Math.max(0, Math.min(1, (big * 1.5 + 220 - d) / 140)) : 0;
+    if (camDist < 25) op *= 0.35;
+    if (op < 0.02) { l.el.style.opacity = 0; continue; }
+    l.el.style.opacity = op.toFixed(2);
+    l.el.style.transform = `translate(${(tmp.x * 0.5 + 0.5) * w}px, ${(1 - (tmp.y * 0.5 + 0.5)) * h}px) translate(-50%,-50%)`;
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// deep link: #John+3:16
+if (location.hash.length > 1) { const k = parseRef(decodeURIComponent(location.hash.slice(1)).replace(/\+/g, ' ')); if (k >= 0) setTimeout(() => select(k), 600); }
+
+Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
+Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly } });
+const ld = $('#loading'); ld.style.opacity = 0; setTimeout(() => ld.remove(), 1300);

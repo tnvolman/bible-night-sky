@@ -1,0 +1,23 @@
+PASS  stars rendered == verses in data  (31102 vs 31102)
+PASS  links loaded == links in data  (40404 vs 40404)
+PASS  every link drawn as an arc  (484848)
+PASS  WebGL context alive
+PASS  parse "John 3:16"
+PASS  parse "1 Cor 13:4"  (1 Corinthians 13:4)
+PASS  parse "Psalm 23"  (Psalm 23:1)
+PASS  parse "rev 22:21"  (Revelation 22:21)
+PASS  parse "II Kings 2:11"  (2 Kings 2:11)
+PASS  parse "Song of Songs 2:4"  (Song of Solomon 2:4)
+PASS  search flies to John 3:16, ref line  (— John 3:16)
+PASS  no "KJV" label on citation
+PASS  connected verses listed == lit paths  (40)
+PASS  tapping a connected star travels there  (John 3:15)
+PASS  word search lists matches  (“light” shines in 235 verses · showing the first 80)
+INFO  voices in headless Chromium: 0 []
+PASS  no console errors (desktop)  ([])
+PASS  mobile: stars == verses
+PASS  mobile: arcs use 4 segments  (323232)
+PASS  mobile: deep link opens Psalm 23:1  (— Psalm 23:1)
+PASS  no console errors (mobile)  ([])
+
+ALL PASS

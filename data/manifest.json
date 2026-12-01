@@ -1,0 +1,26 @@
+{
+ "verses": 31102,
+ "books": 66,
+ "links": 40404,
+ "minVotes": 10,
+ "xrefRowsInSource": 344799,
+ "xrefRowsUnresolved": 1,
+ "linkFormat": "little-endian uint16 triples (verseA, verseB, votes), undirected, deduped, sorted by votes desc",
+ "sha256": {
+  "bible.json": "0ae1d020f655145c7ec175350ae0729e7bdc819526f6097e45ea2d30f3a98349",
+  "links.bin": "65423c66497f7c125cf8152f5d4e84ea4a6465960123e236d3d9d13bfce7ead9"
+ },
+ "sources": {
+  "text": {
+   "name": "King James Bible (1769)",
+   "from": "github.com/scrollmapper/bible_databases (formats/json/KJV.json)",
+   "license": "Public domain"
+  },
+  "crossrefs": {
+   "name": "OpenBible.info Cross References",
+   "from": "https://a.openbible.info/data/cross-references.zip",
+   "derivedFrom": "Treasury of Scripture Knowledge",
+   "license": "CC BY (Creative Commons Attribution)"
+  }
+ }
+}
