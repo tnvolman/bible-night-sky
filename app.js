@@ -467,12 +467,47 @@ function settleTitle() {
   const intro = ld && ld.querySelector('.title');
   const brand = $('#brand');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let holdTimer = 0, flightTimer = 0, skipped = false, finishFlight = null;
 
   const fadeInBrand = (removeDelay) => {
     brand?.classList.add('settled');
+    document.body.dataset.titleFlight = 'done';
     if (!ld) return;
+    const ms = Math.max(120, removeDelay);
+    ld.style.transition = `opacity ${ms}ms ease`;
     ld.style.opacity = 0;
-    setTimeout(() => ld.remove(), removeDelay);
+    ld.style.pointerEvents = 'none';
+    setTimeout(() => ld.remove(), ms);
+  };
+
+  const detachSkip = () => {
+    window.removeEventListener('pointerdown', onSkip, true);
+    window.removeEventListener('keydown', onSkip, true);
+  };
+
+  const skipToSettled = () => {
+    if (skipped) return;
+    skipped = true;
+    clearTimeout(holdTimer);
+    clearTimeout(flightTimer);
+    detachSkip();
+    if (finishFlight) finishFlight();
+    else fadeInBrand(280);
+  };
+
+  const onSkip = (e) => {
+    if (e.type === 'keydown') {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target;
+      const tag = (el && el.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (el && el.isContentEditable)) return;
+      if (e.key !== 'Escape' && e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.key !== 'Escape' && (tag === 'BUTTON' || tag === 'A')) return;
+      e.preventDefault();
+    } else if (e.type === 'pointerdown') {
+      if (e.target.closest('#toolbar, #panel, a, button, input, select, textarea, #credit')) return;
+    } else return;
+    skipToSettled();
   };
 
   if (!ld) { brand?.classList.add('settled'); return; }
@@ -481,7 +516,8 @@ function settleTitle() {
     return;
   }
 
-  const HOLD = 160, CONDENSE = 400, LAUNCH_AT = 280, STAGGER = 70, FLIGHT = 980;
+  // Hold the title over the revealed sky, then condense and travel into the header.
+  const HOLD = 3400, CONDENSE = 800, LAUNCH_AT = 600, STAGGER = 140, FLIGHT = 3000, SETTLE = 560;
   const textNode = intro.firstChild;
   if (!textNode || textNode.nodeType !== 3) { fadeInBrand(1300); return; }
 
@@ -502,6 +538,7 @@ function settleTitle() {
   };
 
   const startFlight = () => {
+    if (skipped) return;
     const words = [];
     const re = /\S+/g;
     const text = textNode.nodeValue;
@@ -570,7 +607,7 @@ function settleTitle() {
         vx: vx * (0.15 + Math.random() * 0.35) + (Math.random() - 0.5) * 0.9,
         vy: vy * (0.15 + Math.random() * 0.35) + (Math.random() - 0.5) * 0.9,
         life: 1,
-        decay: 0.018 + Math.random() * 0.03,
+        decay: 0.01 + Math.random() * 0.016,
         r: 0.7 + Math.random() * 2.0,
         rgb: blue ? '200,222,255' : (Math.random() > 0.5 ? '255,236,190' : '243,217,160'),
       });
@@ -618,11 +655,13 @@ function settleTitle() {
       const idx = sky.afterFrame.indexOf(tick);
       if (idx >= 0) sky.afterFrame.splice(idx, 1);
       window.removeEventListener('resize', onResize);
+      detachSkip();
       brand.classList.add('settled');
       document.body.dataset.titleFlight = 'done';
       canvas.remove();
       ld.remove();
     };
+    finishFlight = finish;
 
     const onResize = () => sizeCanvas();
     window.addEventListener('resize', onResize);
@@ -678,7 +717,7 @@ function settleTitle() {
         }
 
         if (flying) {
-          const tailMs = isPhone ? 160 : 200;
+          const tailMs = isPhone ? 500 : 620;
           const pts = [];
           for (let i = 12; i >= 0; i--) {
             const lt = Math.max(0, local - tailMs * (i / 12));
@@ -727,18 +766,21 @@ function settleTitle() {
         const a = flash;
         drawGlow(dest.x, dest.y, 18 + (1 - a) * 70, a * 0.9);
         drawGlow(dest.x, dest.y, 8 + (1 - a) * 28, a);
-        flash = Math.max(0, flash - 0.035);
+        flash = Math.max(0, flash - 0.02);
       }
 
       const lastLand = LAUNCH_AT + (n - 1) * STAGGER + FLIGHT;
-      if (t > lastLand + 280) finish();
+      if (t > lastLand + SETTLE) finish();
     };
 
     sky.afterFrame.push(tick);
-    setTimeout(finish, lastTimeout());
-    function lastTimeout() { return LAUNCH_AT + (n - 1) * STAGGER + FLIGHT + 360; }
+    flightTimer = setTimeout(finish, lastTimeout());
+    function lastTimeout() { return LAUNCH_AT + (n - 1) * STAGGER + FLIGHT + SETTLE + 80; }
   };
 
-  setTimeout(startFlight, HOLD);
+  ld.classList.add('sky-ready');
+  window.addEventListener('pointerdown', onSkip, true);
+  window.addEventListener('keydown', onSkip, true);
+  holdTimer = setTimeout(startFlight, HOLD);
 }
 settleTitle();

@@ -5,9 +5,11 @@ html,body{margin:0;height:100%;background:#02030a;color:var(--ink);font:15px/1.4
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
 .lbl{position:absolute;left:0;top:0;white-space:nowrap;font:600 11px/1 Georgia,serif;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,236,200,.8);text-shadow:0 0 6px #000;will-change:transform,opacity}
 .lbl.nt{color:rgba(200,222,255,.85)}
-#loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#02030a;z-index:20;transition:opacity 1.2s}
+#loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#02030a;z-index:20;transition:opacity 1.2s ease,background-color 1.4s ease}
 #loading .title{font:400 34px/1.2 Georgia,serif;letter-spacing:.08em;color:var(--gold);white-space:nowrap}
-#loadmsg{margin-top:10px;color:var(--dim)}
+#loadmsg{margin-top:10px;color:var(--dim);transition:opacity .8s ease}
+#loading.sky-ready{background-color:transparent;pointer-events:none}
+#loading.sky-ready #loadmsg{opacity:0}
 #top{position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:stretch;gap:6px;width:min(560px,calc(100% - 20px));z-index:5}
 #brandrow{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px}
 #brand{margin:0;width:max-content;display:inline-flex;align-items:center;gap:.4em;font:400 15px/1.2 Georgia,serif;letter-spacing:.08em;color:var(--doorway-gold-light);text-align:center;white-space:nowrap;pointer-events:none;opacity:0;text-shadow:0 0 14px rgba(2,3,10,.95),0 1px 2px rgba(2,3,10,.8)}
@@ -68,7 +70,8 @@ body.leaving #depart{opacity:1;pointer-events:auto}
 .door-short{display:none}
 @media (prefers-reduced-motion: reduce){
   #depart{transition:none}
-  #loading{transition:opacity .25s ease}
+  #loading{transition:opacity .25s ease,background-color .25s ease}
+  #loading.sky-ready #loadmsg{transition:opacity .25s ease}
   #brand, #brand.settled{transition:opacity .3s ease}
   #title-flight{display:none}
 }
