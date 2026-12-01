@@ -1,6 +1,7 @@
 // Bible Night Sky — © 2026 Michael McClanahan (@tnvolman)
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { hashQuery } from './door.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -273,12 +274,14 @@ function select(k, travel = true) {
   showPanel(k); setOffset(true);
   if (travel) flyTo(a);
   history.replaceState(null, '', '#' + encodeURIComponent(refOf(k)).replace(/%20/g, '+'));
+  dispatchEvent(new Event('sky:verse'));
 }
 function clearSelection() {
   selected = -1; lineGain.value = 1; $('#panel').hidden = true; setOffset(false); stopSpeaking();
   pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
   litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
   history.replaceState(null, '', location.pathname);
+  dispatchEvent(new Event('sky:verse'));
 }
 
 function snippet(s, n = 90) { return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s; }
@@ -455,7 +458,7 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // deep link: #John+3:16
-if (location.hash.length > 1) { const k = parseRef(decodeURIComponent(location.hash.slice(1)).replace(/\+/g, ' ')); if (k >= 0) setTimeout(() => select(k), 600); }
+{ const q = hashQuery(location.hash); const k = q ? parseRef(q) : -1; if (k >= 0) setTimeout(() => select(k), 600); }
 
 Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
 Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly } });
@@ -492,7 +495,7 @@ function settleTitle() {
   };
   const brandBox = () => {
     const range = document.createRange();
-    range.selectNodeContents(brand);
+    range.selectNodeContents($('#brandtext') || brand);
     const r = range.getBoundingClientRect();
     range.detach();
     return r;

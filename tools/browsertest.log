@@ -10,14 +10,26 @@ PASS  parse "II Kings 2:11"  (2 Kings 2:11)
 PASS  parse "Song of Songs 2:4"  (Song of Solomon 2:4)
 PASS  search flies to John 3:16, ref line  (— John 3:16)
 PASS  no "KJV" label on citation
+PASS  verse panel door carries the verse  (https://tnvolman-logos.vercel.app/?from=sky&verse=John+3:16)
+PASS  header door visible and carries the verse  (https://tnvolman-logos.vercel.app/?from=sky&verse=John+3:16)
+PASS  header door accessible name  (Return to the Library, bringing John 3:16)
+PASS  footer Living Library door  (1)
+PASS  footer Scripture line  (Scripture from the King James Bible (1769). Public domain. · Living Library)
+PASS  shooting-star mark in the header wordmark
+PASS  no logos.tnvolman.com link
+PASS  no "KJV" anywhere on the page
 PASS  connected verses listed == lit paths  (40)
 PASS  tapping a connected star travels there  (John 3:15)
+PASS  door with no verse just opens the hall  (https://tnvolman-logos.vercel.app/?from=sky)
 PASS  word search lists matches  (“light” shines in 235 verses · showing the first 80)
 INFO  voices in headless Chromium: 0 []
+PASS  malformed hash is ignored without errors
+PASS  hostile hash is ignored and not injected
 PASS  no console errors (desktop)  ([])
 PASS  mobile: stars == verses
 PASS  mobile: arcs use 4 segments  (323232)
 PASS  mobile: deep link opens Psalm 23:1  (— Psalm 23:1)
+PASS  mobile: header door visible, short label  (https://tnvolman-logos.vercel.app/?from=sky&verse=Psalm+23:1)
 PASS  no console errors (mobile)  ([])
 
 ALL PASS
