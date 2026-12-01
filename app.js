@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
-const sky = (window.__sky = { ready: false, errors: [] });
+const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
 const isPhone = matchMedia('(max-width: 640px)').matches || /iPhone|Android/i.test(navigator.userAgent);
 
 // ---------- data ----------
@@ -449,6 +449,7 @@ function frame(now) {
     l.el.style.transform = `translate(${(tmp.x * 0.5 + 0.5) * w}px, ${(1 - (tmp.y * 0.5 + 0.5)) * h}px) translate(-50%,-50%)`;
   }
   renderer.render(scene, camera);
+  for (let i = 0; i < sky.afterFrame.length; i++) sky.afterFrame[i](now);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -458,4 +459,283 @@ if (location.hash.length > 1) { const k = parseRef(decodeURIComponent(location.h
 
 Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
 Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly } });
-const ld = $('#loading'); ld.style.opacity = 0; setTimeout(() => ld.remove(), 1300);
+function settleTitle() {
+  const ld = $('#loading');
+  const intro = ld && ld.querySelector('.title');
+  const brand = $('#brand');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const fadeInBrand = (removeDelay) => {
+    brand?.classList.add('settled');
+    if (!ld) return;
+    ld.style.opacity = 0;
+    setTimeout(() => ld.remove(), removeDelay);
+  };
+
+  if (!ld) { brand?.classList.add('settled'); return; }
+  if (reduced || !intro || !brand) {
+    fadeInBrand(reduced ? 280 : 1300);
+    return;
+  }
+
+  const HOLD = 160, CONDENSE = 400, LAUNCH_AT = 280, STAGGER = 70, FLIGHT = 980;
+  const textNode = intro.firstChild;
+  if (!textNode || textNode.nodeType !== 3) { fadeInBrand(1300); return; }
+
+  const boxOf = (start, end) => {
+    const range = document.createRange();
+    range.setStart(textNode, start);
+    range.setEnd(textNode, end);
+    const r = range.getBoundingClientRect();
+    range.detach();
+    return r;
+  };
+  const brandBox = () => {
+    const range = document.createRange();
+    range.selectNodeContents(brand);
+    const r = range.getBoundingClientRect();
+    range.detach();
+    return r;
+  };
+
+  const startFlight = () => {
+    const words = [];
+    const re = /\S+/g;
+    const text = textNode.nodeValue;
+    let m;
+    while ((m = re.exec(text))) {
+      const r = boxOf(m.index, m.index + m[0].length);
+      if (r.width > 1) words.push({ x: r.left + r.width / 2, y: r.top + r.height / 2, text: m[0] });
+    }
+    const dest0 = brandBox();
+    if (!words.length || dest0.width < 1) { fadeInBrand(1300); return; }
+
+    const canvas = document.createElement('canvas');
+    canvas.id = 'title-flight';
+    canvas.setAttribute('aria-hidden', 'true');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) { fadeInBrand(1300); return; }
+    document.body.appendChild(canvas);
+    document.body.dataset.titleFlight = 'condense';
+
+    const sizeCanvas = () => {
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(innerWidth * dpr);
+      canvas.height = Math.round(innerHeight * dpr);
+      canvas.style.width = innerWidth + 'px';
+      canvas.style.height = innerHeight + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    sizeCanvas();
+
+    intro.style.visibility = 'hidden';
+    ld.setAttribute('aria-hidden', 'true');
+    ld.style.opacity = 0;
+
+    const destOf = () => {
+      const r = brandBox();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+
+    const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2);
+    const quad = (a, b, c, t) => {
+      const u = 1 - t;
+      return u * u * a + 2 * u * t * b + t * t * c;
+    };
+
+    const n = words.length;
+    const meteors = words.map((w, i) => {
+      const side = i - (n - 1) / 2;
+      return {
+        sx: w.x, sy: w.y, text: w.text,
+        offset: side * (isPhone ? 48 : 72),
+        delay: LAUNCH_AT + i * STAGGER,
+        hist: [],
+        launched: false,
+        landed: false,
+      };
+    });
+    const sparkles = [];
+    const maxSparks = isPhone ? 64 : 120;
+    let flash = 0, revealed = false, t0 = 0;
+
+    const spawnSpark = (x, y, vx, vy) => {
+      if (sparkles.length >= maxSparks) sparkles.shift();
+      const blue = Math.random() > 0.8;
+      sparkles.push({
+        x, y,
+        vx: vx * (0.15 + Math.random() * 0.35) + (Math.random() - 0.5) * 0.9,
+        vy: vy * (0.15 + Math.random() * 0.35) + (Math.random() - 0.5) * 0.9,
+        life: 1,
+        decay: 0.018 + Math.random() * 0.03,
+        r: 0.7 + Math.random() * 2.0,
+        rgb: blue ? '200,222,255' : (Math.random() > 0.5 ? '255,236,190' : '243,217,160'),
+      });
+    };
+
+    const drawGlow = (x, y, r, a) => {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(255,252,240,${a})`);
+      g.addColorStop(0.2, `rgba(255,232,170,${a * 0.85})`);
+      g.addColorStop(0.5, `rgba(243,217,160,${a * 0.35})`);
+      g.addColorStop(1, 'rgba(243,217,160,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    const drawTail = (hist) => {
+      if (hist.length < 2) return;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 1; i < hist.length; i++) {
+        const t = i / (hist.length - 1);
+        ctx.strokeStyle = `rgba(255,230,170,${t * 0.35})`;
+        ctx.lineWidth = 2 + t * 12;
+        ctx.beginPath();
+        ctx.moveTo(hist[i - 1].x, hist[i - 1].y);
+        ctx.lineTo(hist[i].x, hist[i].y);
+        ctx.stroke();
+      }
+      for (let i = 1; i < hist.length; i++) {
+        const t = i / (hist.length - 1);
+        ctx.strokeStyle = `rgba(255,248,230,${t * 0.85})`;
+        ctx.lineWidth = 0.8 + t * 3;
+        ctx.beginPath();
+        ctx.moveTo(hist[i - 1].x, hist[i - 1].y);
+        ctx.lineTo(hist[i].x, hist[i].y);
+        ctx.stroke();
+      }
+    };
+
+    const finish = () => {
+      if (finish.done) return;
+      finish.done = true;
+      const idx = sky.afterFrame.indexOf(tick);
+      if (idx >= 0) sky.afterFrame.splice(idx, 1);
+      window.removeEventListener('resize', onResize);
+      brand.classList.add('settled');
+      document.body.dataset.titleFlight = 'done';
+      canvas.remove();
+      ld.remove();
+    };
+
+    const onResize = () => sizeCanvas();
+    window.addEventListener('resize', onResize);
+
+    const tick = (now) => {
+      if (!t0) t0 = now;
+      const t = now - t0;
+      const dest = destOf();
+      ctx.clearRect(0, 0, innerWidth, innerHeight);
+
+      const condense = Math.min(1, t / CONDENSE);
+      const ce = easeInOut(condense);
+
+      if (condense < 1) {
+        ctx.save();
+        ctx.font = '400 34px Georgia, serif';
+        if (ctx.letterSpacing !== undefined) ctx.letterSpacing = '0.08em';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#f3d9a0';
+        const s = 1 - 0.88 * ce;
+        ctx.globalAlpha = 1 - ce;
+        for (const m of meteors) {
+          ctx.save();
+          ctx.translate(m.sx, m.sy);
+          ctx.scale(s, s);
+          ctx.fillText(m.text, 0, 0);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      let allLanded = true;
+      for (const m of meteors) {
+        const local = t - m.delay;
+        let x = m.sx, y = m.sy, flying = false, u = 0;
+        const mx = (m.sx + dest.x) / 2 + m.offset;
+        const my = (m.sy + dest.y) / 2;
+        if (local < 0) {
+          allLanded = false;
+          const grow = Math.min(1, t / LAUNCH_AT);
+          drawGlow(m.sx, m.sy, 8 + 14 * grow, 0.25 + 0.7 * grow);
+        } else if (local >= FLIGHT) {
+          x = dest.x; y = dest.y;
+          m.landed = true;
+        } else {
+          allLanded = false;
+          flying = true;
+          m.launched = true;
+          u = easeInOut(Math.min(1, local / FLIGHT));
+          x = quad(m.sx, mx, dest.x, u);
+          y = quad(m.sy, my, dest.y, u);
+        }
+
+        if (flying) {
+          const tailMs = isPhone ? 160 : 200;
+          const pts = [];
+          for (let i = 12; i >= 0; i--) {
+            const lt = Math.max(0, local - tailMs * (i / 12));
+            const uu = easeInOut(Math.min(1, lt / FLIGHT));
+            pts.push({ x: quad(m.sx, mx, dest.x, uu), y: quad(m.sy, my, dest.y, uu) });
+          }
+          drawTail(pts);
+          const prev = pts.length > 1 ? pts[pts.length - 2] : { x: m.sx, y: m.sy };
+          const dx = x - prev.x, dy = y - prev.y;
+          const spawn = isPhone ? 2 : 3;
+          for (let k = 0; k < spawn; k++) spawnSpark(x, y, -dx, -dy);
+          if (Math.random() > 0.4) spawnSpark(x + (Math.random() - 0.5) * 5, y + (Math.random() - 0.5) * 5, -dx, -dy);
+          if (document.body.dataset.titleFlight !== 'reveal') document.body.dataset.titleFlight = 'streak';
+        }
+
+        if (local < FLIGHT) {
+          const grow = local < 0 ? Math.min(1, t / LAUNCH_AT) : 1;
+          drawGlow(x, y, 6 + 12 * grow, 0.5 + 0.5 * grow);
+          ctx.fillStyle = `rgba(255,252,240,${0.7 + 0.3 * grow})`;
+          ctx.beginPath();
+          ctx.arc(x, y, 1.3 + 1.0 * grow, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (m.landed && !revealed) {
+          revealed = true;
+          flash = 1;
+          brand.classList.add('settled');
+          document.body.dataset.titleFlight = 'reveal';
+        }
+      }
+
+      for (let i = sparkles.length - 1; i >= 0; i--) {
+        const s = sparkles[i];
+        s.x += s.vx; s.y += s.vy;
+        s.vx *= 0.98; s.vy *= 0.98;
+        s.life -= s.decay;
+        if (s.life <= 0) { sparkles.splice(i, 1); continue; }
+        ctx.fillStyle = `rgba(${s.rgb},${s.life * 0.9})`;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r * s.life, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (flash > 0) {
+        const a = flash;
+        drawGlow(dest.x, dest.y, 18 + (1 - a) * 70, a * 0.9);
+        drawGlow(dest.x, dest.y, 8 + (1 - a) * 28, a);
+        flash = Math.max(0, flash - 0.035);
+      }
+
+      const lastLand = LAUNCH_AT + (n - 1) * STAGGER + FLIGHT;
+      if (t > lastLand + 280) finish();
+    };
+
+    sky.afterFrame.push(tick);
+    setTimeout(finish, lastTimeout());
+    function lastTimeout() { return LAUNCH_AT + (n - 1) * STAGGER + FLIGHT + 360; }
+  };
+
+  setTimeout(startFlight, HOLD);
+}
+settleTitle();
