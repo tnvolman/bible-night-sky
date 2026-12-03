@@ -236,8 +236,10 @@ def round2(b):
 # Round 4 helpers. A stand-in for the device's speech: it records what is read, and the test ends each verse.
 FAKE_SPEECH = """(() => { let cur = null; window.__said = [];
   const synth = { speaking: false, pending: false, paused: false, getVoices: () => [], addEventListener() {}, removeEventListener() {},
-    speak(u) { window.__said.push(u.text); cur = u; this.speaking = true; },
-    cancel() { const u = cur; cur = null; this.speaking = false; if (u && u.onerror) u.onerror({ error: 'interrupted' }); } };
+    speak(u) { window.__said.push(u.text); cur = u; this.speaking = true; this.paused = false; },
+    pause() { if (this.speaking) this.paused = true; },
+    resume() { if (this.speaking) this.paused = false; },
+    cancel() { const u = cur; cur = null; this.speaking = false; this.paused = false; if (u && u.onerror) u.onerror({ error: 'interrupted' }); } };
   window.__endVerse = () => { const u = cur; cur = null; synth.speaking = false; if (u && u.onend) u.onend({}); };
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
   window.SpeechSynthesisUtterance = function (text) { this.text = text; }; })()"""
@@ -246,6 +248,14 @@ SHARE_SHEET = "(() => { window.__shared = []; Object.defineProperty(navigator, '
 # No share sheet (most desktop browsers): the link is copied instead, recorded.
 NO_SHARE_SHEET = """(() => { try { delete Navigator.prototype.share; } catch (e) {} window.__copied = [];
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } }, configurable: true }); })()"""
+# Michael's iPhone list: Samantha twice, plus novelty voices that should be hidden.
+IPHONE_VOICES = """(() => { const list = [
+  { name: 'Bad News', lang: 'en-US', localService: true }, { name: 'Bahh', lang: 'en-US', localService: true },
+  { name: 'Bells', lang: 'en-US', localService: true }, { name: 'Boing', lang: 'en-US', localService: true },
+  { name: 'Samantha', lang: 'en-US', localService: true }, { name: 'Samantha', lang: 'en-US', localService: true },
+  { name: 'Siri Female', lang: 'en-US', localService: true }, { name: 'Google US English', lang: 'en-US', localService: false }
+]; const apply = () => { if (window.speechSynthesis) window.speechSynthesis.getVoices = () => list; };
+apply(); addEventListener('DOMContentLoaded', apply); })()"""
 OPENING_PLAYED = "try { sessionStorage.setItem('sky.opening', 'played'); } catch (e) {}"
 # The middle of the first place a word appears in the open verse.
 WORD_POINT = """(w) => { const walker = document.createTreeWalker(document.querySelector('#vtext'), NodeFilter.SHOW_TEXT);
@@ -596,6 +606,131 @@ def round5(p):
     check('round 5: sky resized back after a resize to nothing', size == [780, 1688], size)
     ctx.close(); bw.close()
 
+
+def round6(b):
+    """Dec 3, 2026: Read full chapter. With a verse open, a button opens a scrollable view of the whole
+    chapter, highlights the open verse, steps to the neighbouring chapter (across books too), and Escape
+    or × closes it. While it is open, Read aloud walks the chapter in order (Michael, Dec 3, 2026:
+    "Wondering if we could add a 'read the full chapter' option")."""
+    base = 'http://127.0.0.1:8765/index.html'
+    john316 = None
+    for i, book in enumerate(BOOKS):
+        if book['name'] == 'John':
+            john316 = BOOK_START[i] + sum(book['chapters'][:2]) + 15
+            break
+    def new_page(phone=True, w=393, h=852, scripts=(OPENING_PLAYED,)):
+        if phone:
+            ctx = b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)
+        else:
+            ctx = b.new_context(viewport={'width': w, 'height': h})
+        page = ctx.new_page(); errors = []
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        for sc in scripts: page.add_init_script(sc)
+        page.goto(base + '#John+3:16')
+        page.wait_for_function('window.__sky && window.__sky.ready && window.__sky.selected >= 0 && window.__sky.textLoaded', timeout=60000)
+        page.wait_for_function('!window.__sky.flying', timeout=10000); page.wait_for_timeout(400)
+        return ctx, page, errors
+    def ch(page):
+        return page.evaluate("""() => { const el = document.querySelector('.cv-verse.is-current'); if (!el) return null;
+          const r = el.getBoundingClientRect(), box = document.querySelector('#cv-body').getBoundingClientRect();
+          return { title: document.querySelector('#cv-title').textContent, count: document.querySelectorAll('.cv-verse').length,
+            k: +el.dataset.k, num: el.querySelector('.cv-num').textContent,
+            inView: r.bottom > box.top + 4 && r.top < box.bottom - 4,
+            hidden: document.querySelector('#chapter').hidden,
+            sel: window.__sky.selected, sky: window.__sky.chapter }; }""")
+    # desktop: open John 3, highlight 16, Escape closes the chapter but leaves the verse
+    ctx, page, errors = new_page(phone=False, w=1280, h=800, scripts=(OPENING_PLAYED, IPHONE_VOICES))
+    btn = page.locator('#chapterbtn')
+    check('chapter: Read full chapter is on the open verse', btn.is_visible() and btn.inner_text().strip() == 'Read full chapter')
+    voices = page.evaluate('window.__sky.voices || []')
+    opts = page.evaluate("[...document.querySelectorAll('#voice option')].map((o) => o.value)")
+    check('chapter: voice picker hides novelty voices and keeps one Samantha', voices == opts and voices.count('Samantha') == 1 and 'Siri Female' in voices and not any(n in voices for n in ('Bad News', 'Bahh', 'Bells', 'Boing')), voices)
+
+    check('chapter: the sheet starts closed', page.evaluate("document.querySelector('#chapter').hidden") is True)
+    page.click('#chapterbtn')
+    page.wait_for_timeout(400)
+    st = ch(page)
+    check('chapter: John 3 opens with 36 verses', st and st['title'] == 'John 3' and st['count'] == 36 and st['sky']['count'] == 36, st)
+    check('chapter: the highlight is on 3:16 and in view', st and st['k'] == john316 and st['num'] == '16' and st['sel'] == john316 and st['inView'], st)
+    check('chapter: no translation label on the title', st and st['title'] == 'John 3' and 'KJV' not in page.inner_text('#chapter'))
+    # centred sheet
+    mid = page.evaluate("""() => { const r = document.querySelector('.cv-sheet').getBoundingClientRect();
+      return Math.abs((r.left + r.right) / 2 - innerWidth / 2); }""")
+    check('chapter: the sheet is centred', mid <= 8, mid)
+    # tap verse 17's number
+    page.locator('.cv-verse').nth(16).locator('.cv-num').click()
+    page.wait_for_timeout(300)
+    st = ch(page)
+    check('chapter: tapping a verse number selects that star', st and st['k'] == john316 + 1 and st['num'] == '17' and st['sel'] == john316 + 1 and not st['hidden'], st)
+    # previous / next chapter, including across books
+    page.click('#cv-prev')
+    page.wait_for_timeout(300)
+    st = ch(page)
+    check('chapter: Prev goes to John 2', st and st['title'] == 'John 2' and st['num'] == '1', st)
+    page.click('#cv-next')
+    page.wait_for_timeout(300)
+    st = ch(page)
+    check('chapter: Next returns to John 3', st and st['title'] == 'John 3' and st['num'] == '1', st)
+    # first/last book edges
+    page.evaluate('window.__sky.select(0, false)')
+    page.wait_for_timeout(200)
+    st = ch(page)
+    check('chapter: Genesis 1 has no previous chapter', st and st['title'] == 'Genesis 1' and page.get_attribute('#cv-prev', 'aria-disabled') == 'true', st)
+    last = page.evaluate('window.__sky.stats.stars - 1')
+    page.evaluate(f'window.__sky.select({last}, false)')
+    page.wait_for_timeout(200)
+    st = ch(page)
+    check('chapter: Revelation 22 has no next chapter', st and st['title'] == 'Revelation 22' and page.get_attribute('#cv-next', 'aria-disabled') == 'true', st)
+    # John 21 -> Acts 1
+    john21 = page.evaluate("""() => { const s = window.__sky; const k = s.search ? null : 0; 
+      /* find first verse whose ref starts with John 21: */
+      for (let i = 0; i < s.stats.stars; i++) { if (s.refOf(i) === 'John 21:1') return i; } return -1; }""")
+    # search is the search function; use a direct evaluate via refOf loop is slow? 31k is ok
+    check('chapter: found John 21:1', john21 >= 0, john21)
+    page.evaluate(f'window.__sky.select({john21}, false)')
+    page.wait_for_timeout(200)
+    page.click('#cv-next')
+    page.wait_for_timeout(300)
+    st = ch(page)
+    check('chapter: Next from John 21 opens Acts 1', st and st['title'] == 'Acts 1' and st['num'] == '1' and page.evaluate('window.__sky.refOf(window.__sky.selected)') == 'Acts 1:1', st)
+    # Escape closes the chapter, not the verse
+    page.keyboard.press('Escape'); page.wait_for_timeout(200)
+    check('chapter: Escape closes the chapter and leaves the verse open',
+          page.evaluate("document.querySelector('#chapter').hidden && !document.querySelector('#panel').hidden && window.__sky.selected >= 0 && window.__sky.chapter === null"))
+    check('chapter: no console errors (desktop)', not errors, errors[:3])
+    ctx.close()
+
+    # phone: touch targets, highlight, read aloud walks the chapter, pause and stop
+    ctx, page, errors = new_page(phone=True, w=393, h=852, scripts=(OPENING_PLAYED, FAKE_SPEECH))
+    tw, th = page.evaluate(TOUCH, '#chapterbtn')
+    check('chapter (phone): Read full chapter touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
+    page.click('#chapterbtn'); page.wait_for_timeout(400)
+    st = ch(page)
+    check('chapter (phone): John 3 opens with 3:16 in view', st and st['title'] == 'John 3' and st['count'] == 36 and st['num'] == '16' and st['inView'], st)
+    for label, sel in [('Prev', '#cv-prev'), ('Next', '#cv-next'), ('Close', '#cv-close'), ('Read aloud', '#cv-speak'), ('verse 16', '.cv-verse.is-current .cv-num')]:
+        tw, th = page.evaluate(TOUCH, sel)
+        check(f'chapter (phone): {label} touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
+    # Read aloud from 3:16 walks 16, then 17
+    page.click('#cv-speak'); page.wait_for_timeout(150)
+    said = page.evaluate('window.__said')
+    check('chapter (phone): Read aloud starts on the open verse', bool(said) and 'chapter 3, verse 16' in said[-1], said[-1][-50:] if said else None)
+    check('chapter (phone): the verse being read is marked', page.evaluate("document.querySelector('.cv-verse.is-reading .cv-num')?.textContent") == '16')
+    page.click('#cv-pause'); page.wait_for_timeout(100)
+    check('chapter (phone): Pause pauses the reading', page.evaluate('[window.__sky.paused, window.__sky.speaking, document.querySelector("#cv-pause").textContent]') == [True, True, '▶ Resume'])
+    page.click('#cv-pause'); page.wait_for_timeout(100)
+    check('chapter (phone): Resume continues', page.evaluate('[window.__sky.paused, window.__sky.speaking]') == [False, True])
+    page.evaluate('window.__endVerse()'); page.wait_for_timeout(300)
+    check('chapter (phone): after a verse it reads the next in the chapter',
+          page.evaluate("[window.__sky.refOf(window.__sky.selected), window.__said.length, document.querySelector('.cv-verse.is-current .cv-num').textContent]") == ['John 3:17', 2, '17'])
+    page.click('#cv-stop'); page.wait_for_timeout(150)
+    check('chapter (phone): Stop ends the reading', page.evaluate("[window.__sky.speaking, document.querySelector('#cv-speak').textContent]") == [False, '▶ Read aloud'])
+    page.locator('#cv-close').click(); page.wait_for_timeout(200)
+    check('chapter (phone): × closes the chapter and leaves the verse',
+          page.evaluate("document.querySelector('#chapter').hidden && !document.querySelector('#panel').hidden && window.__sky.selected >= 0"))
+    check('chapter (phone): no console errors', not errors, errors[:3])
+    ctx.close()
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
@@ -606,6 +741,8 @@ try:
         if os.environ.get('ROUND5_ONLY'):  # just the home screen app return checks
             round5(p); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         b = p.chromium.launch(executable_path=exe, headless=True, args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'])
+        if os.environ.get('CHAPTER_ONLY'):
+            round6(b); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         # desktop
         ctx = b.new_context(viewport={'width': 1440, 'height': 900})
         page = ctx.new_page(); errors = []
@@ -702,6 +839,8 @@ try:
         round4(b)
         # round 5: coming back from the Library on the home screen app
         round5(p)
+        # round 6: Read full chapter
+        round6(b)
         b.close()
 finally:
     srv.terminate()

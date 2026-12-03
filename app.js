@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fromLibrary, hashQuery } from './door.js';
+import { chapterBounds, chapterTitle, nextChapter, nextInChapter, prevChapter } from './chapter.js';
+import { pickVoices } from './voices.js';
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 
 const $ = (s) => document.querySelector(s);
@@ -340,7 +342,8 @@ let opener = null;
 const shown = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
 function announce(msg) { announcer.textContent = ''; setTimeout(() => { announcer.textContent = msg; }, 60); }
 function clearSelection() {
-  const hadFocus = panelEl.contains(document.activeElement);
+  const hadFocus = panelEl.contains(document.activeElement) || (chapterOpen() && chapterEl.contains(document.activeElement));
+  closeChapter({ restore: false });
   selected = -1; panelEl.hidden = true; setOffset(false); stopSpeaking(); setGains();
   pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
   litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
@@ -411,9 +414,11 @@ textReady.then(() => {
   fillPanel(selected);
   if (i >= 0) links()[i]?.focus({ preventScroll: true });
   announce(`${refOf(selected)}. ${text[selected]}`);
+  if (chapterOpen()) fillChapter(selected, { keepScroll: true });
 }, (e) => {
   textFailed = true; sky.errors.push(String(e));
   if (selected >= 0) fillPanel(selected);
+  if (chapterOpen()) fillChapter(selected, { keepScroll: true });
 });
 $('#close').onclick = clearSelection;
 // ‹ › step through the verses in Bible order, or, while a word is lit, through the lit verses only.
@@ -439,6 +444,140 @@ function updateWalk() {
 }
 $('#prev').onclick = () => walkTo(-1);
 $('#next').onclick = () => walkTo(1);
+
+// ---------- full chapter ----------
+const chapterEl = $('#chapter'), chapterBody = $('#cv-body'), chapterBtn = $('#chapterbtn');
+const chapterData = () => ({ N, books, bookStart, vBook, vCh });
+const chapterOpen = () => !!chapterEl && !chapterEl.hidden;
+let chapterOpener = null, chapterAt = -1;
+
+function markCurrent(k) {
+  if (!chapterBody) return;
+  for (const el of chapterBody.querySelectorAll('.cv-verse')) {
+    const on = +el.dataset.k === k;
+    el.classList.toggle('is-current', on);
+    if (on) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
+  }
+}
+function markReading(k) {
+  if (!chapterBody) return;
+  for (const el of chapterBody.querySelectorAll('.cv-verse')) el.classList.toggle('is-reading', k >= 0 && +el.dataset.k === k);
+}
+function scrollToVerse(k, smooth) {
+  const el = chapterBody?.querySelector(`.cv-verse[data-k="${k}"]`);
+  if (!el) return;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el.scrollIntoView({ block: 'center', behavior: smooth && !reduce ? 'smooth' : 'auto' });
+}
+function fillChapter(k, { keepScroll = false } = {}) {
+  const b = chapterBounds(k, chapterData());
+  if (!b) return;
+  const title = chapterTitle(b, refName);
+  $('#cv-title').textContent = title;
+  chapterEl.setAttribute('aria-label', title);
+  const prev = prevChapter(k, chapterData()), next = nextChapter(k, chapterData());
+  const prevBtn = $('#cv-prev'), nextBtn = $('#cv-next');
+  prevBtn.setAttribute('aria-disabled', String(prev < 0));
+  nextBtn.setAttribute('aria-disabled', String(next < 0));
+  prevBtn.setAttribute('aria-label', prev < 0 ? 'Previous chapter' : `Previous chapter, ${chapterTitle(chapterBounds(prev, chapterData()), refName)}`);
+  nextBtn.setAttribute('aria-label', next < 0 ? 'Next chapter' : `Next chapter, ${chapterTitle(chapterBounds(next, chapterData()), refName)}`);
+  const same = chapterAt === b.start;
+  chapterAt = b.start;
+  const rebuilt = !same || chapterBody.childElementCount !== b.count;
+  if (rebuilt) {
+    const frag = document.createDocumentFragment();
+    for (let i = b.start; i <= b.end; i++) {
+      const row = document.createElement('p');
+      row.className = 'cv-verse';
+      row.dataset.k = String(i);
+      const num = document.createElement('button');
+      num.type = 'button'; num.className = 'cv-num';
+      num.textContent = String(vVs[i]);
+      num.setAttribute('aria-label', refOf(i));
+      const tx = document.createElement('span');
+      tx.className = 'cv-text';
+      tx.textContent = verseLine(i);
+      const go = () => { if (selected !== i) { continuing = walking; select(i, !chapterOpen()); continuing = walking; } markCurrent(i); };
+      num.onclick = go;
+      tx.onclick = go;
+      row.append(num, tx);
+      frag.append(row);
+    }
+    chapterBody.replaceChildren(frag);
+  } else if (text) {
+    for (const el of chapterBody.querySelectorAll('.cv-verse')) {
+      const i = +el.dataset.k;
+      const tx = el.querySelector('.cv-text');
+      if (tx) tx.textContent = verseLine(i);
+    }
+  }
+  markCurrent(k);
+  // After a new chapter is drawn, wait a frame so the highlight can be scrolled into view.
+  if (rebuilt || !keepScroll) requestAnimationFrame(() => scrollToVerse(k, keepScroll && !rebuilt));
+}
+
+function openChapter() {
+  if (selected < 0) return;
+  if (chapterEl.hidden) {
+    const a = document.activeElement;
+    chapterOpener = a && a !== document.body && !chapterEl.contains(a) ? a : chapterBtn;
+  }
+  chapterEl.hidden = false;
+  fillChapter(selected);
+  setSpeakLabel($('#speak').textContent, $('#speak').classList.contains('on'));
+  const b = chapterBounds(selected, chapterData());
+  announce(`${chapterTitle(b, refName)}. ${b.count} verses.`);
+  chapterEl.focus({ preventScroll: true });
+  requestAnimationFrame(() => scrollToVerse(selected, false));
+}
+function closeChapter({ restore = true } = {}) {
+  if (!chapterEl || chapterEl.hidden) return;
+  const had = chapterEl.contains(document.activeElement);
+  if (walking && chapterOpen()) stopSpeaking();
+  chapterEl.hidden = true;
+  chapterAt = -1;
+  if (chapterBody) chapterBody.replaceChildren();
+  setSpeakLabel($('#speak').textContent, $('#speak').classList.contains('on'));
+  const back = restore && had ? (shown(chapterOpener) ? chapterOpener : shown(chapterBtn) ? chapterBtn : null) : null;
+  if (back) back.focus({ preventScroll: true });
+  chapterOpener = null;
+}
+function goChapter(dir) {
+  if (selected < 0) return;
+  const k = dir < 0 ? prevChapter(selected, chapterData()) : nextChapter(selected, chapterData());
+  if (k < 0) return;
+  const wasWalking = walking && chapterOpen();
+  if (wasWalking) stopSpeaking();
+  continuing = true; select(k, false); continuing = false;
+  fillChapter(k);
+  announce(`${chapterTitle(chapterBounds(k, chapterData()), refName)}. ${verseLine(k)}`);
+}
+
+chapterBtn.onclick = openChapter;
+$('#cv-close').onclick = () => closeChapter();
+$('#cv-prev').onclick = () => goChapter(-1);
+$('#cv-next').onclick = () => goChapter(1);
+$('#cv-speak').onclick = toggleSpeak;
+$('#cv-pause').onclick = () => { if (paused) resumeSpeaking(); else pauseSpeaking(); };
+$('#cv-stop').onclick = stopSpeaking;
+addEventListener('sky:verse', () => {
+  if (!chapterOpen()) return;
+  if (selected < 0) { closeChapter({ restore: false }); return; }
+  fillChapter(selected, { keepScroll: true });
+  scrollToVerse(selected, true);
+});
+chapterEl.addEventListener('keydown', (e) => {
+  if (!chapterOpen()) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); goChapter(-1); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); goChapter(1); }
+  if (e.key !== 'Tab') return;
+  const list = [...chapterEl.querySelectorAll('button, [href], [tabindex]:not([tabindex="-1"])')].filter((el) => !el.hidden && el.getAttribute('aria-disabled') !== 'true');
+  if (!list.length) return;
+  const first = list[0], last = list[list.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+
 // Sky keeps a lit word lit, so the whole pattern shows; × in the word bar clears it.
 $('#home').onclick = () => { clearSelection(); closeList(); flyHome(); };
 $('#wander').onclick = () => {
@@ -684,6 +823,7 @@ function search(q) {
 // Escape closes the list when the search box, the word bar or the list has focus, otherwise an open verse.
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+  if (chapterOpen()) { e.preventDefault(); closeChapter(); return; }
   const box = $('#results'), a = document.activeElement;
   if (!box.hidden && box.contains(a)) { closeList(); $('#wb-list').focus({ preventScroll: true }); return; }
   if (!box.hidden && ($('#toolbar').contains(a) || wordBar.contains(a))) { closeList(); return; }
@@ -694,26 +834,10 @@ $('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); cle
 
 // ---------- read aloud ----------
 const synth = window.speechSynthesis;
-const NOVELTY = /^(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley)\b/i;
-function voiceScore(v) {
-  let s = 0; const n = v.name;
-  if (/natural|neural/i.test(n)) s += 100;
-  if (/premium/i.test(n)) s += 90;
-  if (/enhanced/i.test(n)) s += 80;
-  if (/siri/i.test(n)) s += 60;
-  if (/^google/i.test(n)) s += 45;
-  if (/online/i.test(n)) s += 30;
-  if (!v.localService) s += 10;
-  if (/compact|espeak|robot/i.test(n)) s -= 80;
-  if (NOVELTY.test(n)) s -= 300;
-  const lang = (v.lang || '').toLowerCase(), want = (navigator.language || 'en-US').toLowerCase();
-  if (lang === want) s += 20; else if (lang.startsWith('en')) s += 10; else s -= 500;
-  return s;
-}
 let voices = [];
 function loadVoices() {
   if (!synth) return;
-  voices = synth.getVoices().filter((v) => /^en/i.test(v.lang)).sort((a, b) => voiceScore(b) - voiceScore(a));
+  voices = pickVoices(synth.getVoices(), navigator.language || 'en-US');
   const sel = $('#voice'); sel.replaceChildren();
   for (const v of voices) { const o = document.createElement('option'); o.value = v.name; o.textContent = `${v.name} (${v.lang})`; sel.appendChild(o); }
   const saved = localStorage.getItem('sky.voice');
@@ -723,8 +847,39 @@ function loadVoices() {
 if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
 $('#voice').onchange = (e) => localStorage.setItem('sky.voice', e.target.value);
 // While a word is lit, Read aloud walks the lit verses: it reads one, flies to the next, and reads on until Stop.
-let walking = false, continuing = false;
-function stopSpeaking() { walking = false; synth?.cancel(); $('#speak').classList.remove('on'); $('#speak').textContent = '▶ Read aloud'; }
+// While the chapter is open, it walks the chapter in order instead, from the highlighted verse.
+let walking = false, continuing = false, paused = false;
+function setSpeakLabel(label, on) {
+  for (const id of ['#speak', '#cv-speak']) {
+    const el = $(id); if (!el) continue;
+    el.textContent = label; el.classList.toggle('on', !!on);
+  }
+  const showExtra = chapterOpen() && (walking || paused || !!(synth && (synth.speaking || synth.paused)));
+  const pauseBtn = $('#cv-pause'), stopBtn = $('#cv-stop');
+  if (pauseBtn) {
+    pauseBtn.hidden = !showExtra;
+    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+  }
+  if (stopBtn) stopBtn.hidden = !showExtra;
+}
+function stopSpeaking() {
+  walking = false; paused = false;
+  synth?.cancel();
+  setSpeakLabel('▶ Read aloud', false);
+  if (chapterOpen()) markReading(-1);
+}
+function pauseSpeaking() {
+  if (!synth || paused || !(synth.speaking || walking)) return;
+  try { synth.pause(); } catch (e) { return; }
+  paused = true;
+  setSpeakLabel('▶ Read aloud', true);
+}
+function resumeSpeaking() {
+  if (!synth || !paused) return;
+  try { synth.resume(); } catch (e) { paused = false; return; }
+  paused = false;
+  setSpeakLabel('■ Stop', true);
+}
 function speak(k) {
   const b = refName(vBook[k]);
   const u = new SpeechSynthesisUtterance(`${text[k]} … ${b}, chapter ${vCh[k]}, verse ${vVs[k]}.`);
@@ -732,22 +887,30 @@ function speak(k) {
   if (v) { u.voice = v; u.lang = v.lang; }
   u.rate = 0.93; u.pitch = 1.0;
   u.onend = () => {
-    const next = walking && lit && selected === k ? nextHit(lit.hits, k) : -1;
+    if (paused) return;
+    let next = -1;
+    if (walking && selected === k) {
+      if (chapterOpen()) next = nextInChapter(k, chapterData());
+      else if (lit) next = nextHit(lit.hits, k);
+    }
     if (next < 0) { stopSpeaking(); return; }
-    continuing = true; select(next); continuing = false;
+    continuing = true; select(next, !chapterOpen()); continuing = false;
     speak(next);
   };
-  u.onerror = () => stopSpeaking();
-  $('#speak').classList.add('on'); $('#speak').textContent = '■ Stop';
+  u.onerror = () => { if (!paused) stopSpeaking(); };
+  setSpeakLabel('■ Stop', true);
+  if (chapterOpen()) markReading(k);
   synth.speak(u);
 }
-$('#speak').onclick = () => {
-  if (!synth) { $('#speak').textContent = 'Read aloud is not supported here'; return; }
+function toggleSpeak() {
+  if (!synth) { setSpeakLabel('Read aloud is not supported here', false); return; }
+  if (paused) { resumeSpeaking(); return; }
   if (synth.speaking || walking) { stopSpeaking(); return; }
   if (selected < 0 || !text) return;
-  walking = !!lit;
+  walking = chapterOpen() || !!lit;
   speak(selected);
-};
+}
+$('#speak').onclick = toggleSpeak;
 
 // ---------- loop ----------
 // Every frame is drawn while something moves (a drag or zoom easing out, a camera flight, the opening and
@@ -819,6 +982,13 @@ Object.defineProperties(sky, {
   lit: { get: () => (lit ? { word: lit.word, count: lit.hits.length, hits: Array.from(lit.hits), counts: lit.counts.slice() } : null) },
   litStars: { get: () => searchStars.geometry.attributes.position?.count || 0 },
   speaking: { get: () => walking || !!synth?.speaking },
+  paused: { get: () => paused },
+  chapter: { get: () => {
+    if (!chapterOpen() || selected < 0) return null;
+    const b = chapterBounds(selected, chapterData());
+    if (!b) return null;
+    return { title: chapterTitle(b, refName), start: b.start, end: b.end, count: b.count, current: selected };
+  } },
 });
 function settleTitle() {
   const ld = $('#loading');

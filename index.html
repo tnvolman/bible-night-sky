@@ -55,6 +55,7 @@
   <button id="close" aria-label="Close">×</button>
   <blockquote id="vtext"></blockquote>
   <div id="vref"></div>
+  <button type="button" id="chapterbtn">Read full chapter</button>
   <p id="taphint" hidden></p>
   <div class="row">
     <button id="speak">▶ Read aloud</button>
@@ -70,6 +71,24 @@
   </details>
   <p id="halllink"><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Return to the Library</a></p>
 </aside>
+
+
+<div id="chapter" hidden role="dialog" aria-modal="true" aria-labelledby="cv-title" tabindex="-1">
+  <div class="cv-sheet">
+    <header class="cv-head">
+      <button type="button" id="cv-prev">Prev</button>
+      <h2 id="cv-title"></h2>
+      <button type="button" id="cv-next">Next</button>
+      <button type="button" id="cv-close" aria-label="Close the chapter">×</button>
+    </header>
+    <div class="cv-tools">
+      <button type="button" id="cv-speak">▶ Read aloud</button>
+      <button type="button" id="cv-pause" hidden>⏸ Pause</button>
+      <button type="button" id="cv-stop" hidden>■ Stop</button>
+    </div>
+    <div id="cv-body" class="cv-body"></div>
+  </div>
+</div>
 
 <div id="help">Drag to turn · pinch to zoom · tap a star</div>
 <div id="announce" class="sr-only" aria-live="polite" aria-atomic="true"></div>

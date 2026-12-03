@@ -27,7 +27,7 @@ button:hover{border-color:rgba(243,217,160,.6)}
 button:disabled{opacity:.45;cursor:default}
 button:disabled:hover{border-color:rgba(255,255,255,.14)}
 /* Pinching the sky zooms the sky; pinching anything else may zoom the page. No double-tap zoom on controls. */
-#top,#panel,#results,#credit,button,a{touch-action:manipulation}
+#top,#panel,#results,#chapter,#credit,button,a{touch-action:manipulation}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 /* The list sits under the word bar, so the bar and its List button stay in view; it covers an open verse. */
 #results{max-height:55vh;overflow:auto;background:var(--glass);border:1px solid rgba(255,255,255,.12);border-radius:14px;backdrop-filter:blur(10px)}
@@ -140,4 +140,41 @@ body.leaving #depart{opacity:1;pointer-events:auto}
   .door-long{display:none}
   .door-short{display:inline}
   .door{padding:4px 9px;font-size:11.5px}
+}
+
+/* Read full chapter: a centered, scrollable reading sheet over the sky. */
+#chapter{position:fixed;inset:0;z-index:15;display:flex;justify-content:center;align-items:stretch;padding:calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom));background:rgba(2,3,10,.78)}
+#chapter[hidden]{display:none}
+.cv-sheet{width:min(640px,100%);display:flex;flex-direction:column;min-height:0;background:rgba(8,11,24,.94);border:1px solid rgba(243,217,160,.22);border-radius:18px;box-shadow:0 16px 60px rgba(0,0,0,.45);overflow:hidden}
+.cv-head{display:grid;grid-template-columns:minmax(64px,auto) 1fr minmax(64px,auto) 44px;align-items:center;gap:6px;padding:8px 8px 6px;border-bottom:1px solid rgba(255,255,255,.08);flex:none}
+#cv-title{margin:0;text-align:center;font:400 22px/1.2 Georgia,serif;letter-spacing:.04em;color:var(--gold)}
+#cv-prev,#cv-next,#cv-close,#cv-speak,#cv-pause,#cv-stop,#chapterbtn{position:relative;min-height:44px}
+#cv-prev,#cv-next{padding:8px 12px;color:var(--gold)}
+#cv-close{padding:2px 0;font-size:22px;line-height:1;min-width:44px}
+#cv-prev[aria-disabled="true"],#cv-next[aria-disabled="true"]{opacity:.45;pointer-events:none}
+.cv-tools{display:flex;justify-content:center;gap:8px;padding:8px 12px;flex:none;border-bottom:1px solid rgba(255,255,255,.06)}
+#cv-speak,#cv-pause,#cv-stop{min-width:132px}
+#cv-speak.on,#cv-pause,#cv-stop{border-color:var(--gold);color:var(--gold)}
+.cv-body{flex:1;min-height:0;overflow:auto;padding:10px 18px 28px;-webkit-overflow-scrolling:touch}
+.cv-verse{display:grid;grid-template-columns:44px 1fr;gap:8px;align-items:start;padding:4px 6px;border-radius:10px}
+.cv-verse.is-current{background:rgba(243,217,160,.12);box-shadow:inset 3px 0 0 var(--doorway-gold)}
+.cv-verse.is-reading{background:rgba(243,217,160,.2)}
+.cv-num{min-width:44px;min-height:44px;padding:0;border-radius:10px;font:600 15px/1 Georgia,serif;color:var(--gold);background:transparent;border:1px solid transparent}
+.cv-num:hover,.cv-verse:hover .cv-num{border-color:rgba(243,217,160,.45)}
+.cv-num:focus-visible{outline:2px solid var(--doorway-gold);outline-offset:2px}
+.cv-text{padding:10px 0;font:19px/1.55 Georgia,serif;color:#fbf6ea;cursor:pointer}
+#chapterbtn{display:block;width:100%;margin:0 0 12px;color:var(--gold);border-color:rgba(243,217,160,.35)}
+#chapterbtn::before{content:"";position:absolute;inset:-4px 0}
+#cv-prev::before,#cv-next::before,#cv-close::before,#cv-speak::before,#cv-pause::before,#cv-stop::before{content:"";position:absolute;inset:-2px}
+#chapter:focus{outline:none}
+#chapter:focus-visible{outline:none}
+.cv-sheet:focus-within{/* keep the gold edge already on the sheet */}
+@media (max-width:640px){
+  #cv-title{font-size:18px}
+  .cv-text{font-size:17px;padding:8px 0}
+  .cv-head{grid-template-columns:minmax(56px,auto) 1fr minmax(56px,auto) 44px}
+  #cv-prev,#cv-next{padding:8px 8px;font-size:14px}
+}
+@media (prefers-reduced-motion: reduce){
+  .cv-body{scroll-behavior:auto}
 }
