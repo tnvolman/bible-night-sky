@@ -1,7 +1,7 @@
 """Headless browser proof for Bible Night Sky.
 Run from /workspace/bible-sky:  python3 tools/browsertest.py   (serves on :8765 itself)
 """
-import glob, json, subprocess, sys, time, os
+import glob, json, subprocess, sys, tempfile, time, os
 from playwright.sync_api import sync_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8765', '--bind', '127.0.0.1'], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -17,6 +17,7 @@ CREDIT_ROWS = "new Set([...document.querySelectorAll('#credit .credit-scripture,
 CREDIT_LINKS = "[...document.querySelectorAll('#credit .credit-sub a')].map(a => [a.textContent, a.getAttribute('href')])"
 # When the sky is ready, when the meteors start, and each title state, in page time.
 MARKS = """(() => { const tl = (window.__tl = {}); const mark = (k) => { if (!(k in tl)) tl[k] = performance.now(); };
+  addEventListener('pointerdown', () => mark('tap'), true);
   new MutationObserver(() => { const l = document.querySelector('#loading');
     if (l && l.classList.contains('sky-ready')) mark('ready');
     if (document.querySelector('#title-flight')) mark('meteors');
@@ -37,7 +38,7 @@ TOUCH = """(sel) => { const el = document.querySelector(sel); el.scrollIntoView(
 
 def round1_phone(b, name, w, h, inset_top, inset_bottom):
     """Dec 2, 2026 review, round 1: the opening, star line, help line, credits, search hint, close button and touch areas."""
-    def new_page():
+    def new_page(*scripts):
         ctx = b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)
         page = ctx.new_page(); errors = []
         page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
@@ -47,6 +48,7 @@ def round1_phone(b, name, w, h, inset_top, inset_bottom):
                 ctx.new_cdp_session(page).send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': inset_top, 'topMax': inset_top, 'bottom': inset_bottom, 'bottomMax': inset_bottom, 'left': 0, 'leftMax': 0, 'right': 0, 'rightMax': 0}})
             except Exception as e:
                 print(f'INFO  {name}: safe-area emulation not available ({e})')
+        for s in scripts: page.add_init_script(s)
         page.add_init_script(MARKS)
         return ctx, page, errors
     # first visit in a new session: the full opening, with its 3.4 s hold
@@ -79,13 +81,17 @@ def round1_phone(b, name, w, h, inset_top, inset_bottom):
     check(f'{name}: same session, the opening does not play again', not page.evaluate('!!window.__tl.meteors') and page.locator('#loading').count() == 0)
     check(f'{name}: no console errors', not errors, errors[:3])
     ctx.close()
-    # any tap skips the opening (a new session, tapping the search box during the hold)
-    ctx, page, errors = new_page()
+    # any tap skips the opening (a new session, tapping the search box 0.3 s into the hold). The page runs on a stepped
+    # clock here: in this software-rendered browser the first frames can take longer than the 3.4 s hold itself, so a
+    # tap sent in real time could land after the hold and race the meteors (it did, on main as well, Dec 3, 2026).
+    ctx, page, errors = new_page(STEPPED_CLOCK)
     page.goto('http://127.0.0.1:8765/index.html')
-    page.wait_for_function('window.__tl && window.__tl.ready', timeout=60000); page.wait_for_timeout(300)
+    page.wait_for_function('window.__tl && window.__tl.ready', timeout=60000)
+    page.evaluate('window.__step(18)')
     box = page.locator('#q').bounding_box(); page.touchscreen.tap(box['x'] + 30, box['y'] + box['height'] / 2)
-    page.wait_for_function("document.body.dataset.titleFlight === 'done'", timeout=5000)
-    check(f'{name}: a tap skips the opening', not page.evaluate('!!window.__tl.meteors'))
+    page.evaluate('window.__advance(3500); window.__step(2)')  # past the end of the hold
+    st = page.evaluate("[Math.round(window.__tl.tap - window.__tl.ready), !!window.__tl.meteors, document.body.dataset.titleFlight]")
+    check(f'{name}: a tap skips the opening', st[0] < 3400 and st[1] is False and st[2] == 'done', st)
     ctx.close()
     # from the Library's moon: nothing covers the verse
     ctx, page, errors = new_page()
@@ -117,7 +123,11 @@ STEPPED_CLOCK = """(() => { const realST = window.setTimeout.bind(window), realC
   window.clearTimeout = (id) => { if (id > 1e6) timers = timers.filter((t) => t.id !== id - 1e6); else realCT(id); };
   window.__step = (n) => { for (let i = 0; i < n; i++) { now += 1000 / 60;
     for (;;) { timers.sort((x, y) => x.at - y.at); if (!timers.length || timers[0].at > now) break; const t = timers.shift(); t.cb(...t.a); }
-    const q = raf; raf = []; for (const cb of q) cb(now); } }; })()"""
+    const q = raf; raf = []; for (const cb of q) cb(now); } };
+  // the clock moves on by ms, running timers only (no frames drawn)
+  window.__advance = (ms) => { const end = now + ms;
+    for (;;) { timers.sort((x, y) => x.at - y.at); if (!timers.length || timers[0].at > end) break; const t = timers.shift(); now = Math.max(now, t.at); t.cb(...t.a); }
+    now = end; }; })()"""
 
 def round2(b):
     """Dec 2, 2026 review, round 2: sky before the verse text, keyboard and screen readers, reduced motion, idle redraw."""
@@ -137,15 +147,25 @@ def round2(b):
     k = page.evaluate("window.__sky.parseRef('Psalm 8:3')"); page.evaluate(f'window.__sky.select({k})')
     early = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#vref').textContent, document.querySelector('#speak').disabled, document.querySelectorAll('#links .link').length]")
     check('verse opened early says "Loading verse…"', early[0] == 'Loading verse…' and early[1] == '— Psalm 8:3' and early[2] is True and early[3] > 0, early)
+    page.wait_for_function('window.__sky.textLoaded', timeout=60000); page.wait_for_timeout(300)
+    filled = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#speak').disabled, document.querySelector('#links .link span') !== null, document.querySelector('#panel').hidden]")
+    check('verse fills in when the text arrives', filled[0].startswith('When I consider thy heavens') and filled[1] is False and filled[2] and filled[3] is False, filled[0][:40])
+    check('no console errors (verse text loading late)', not errors, errors[:3])
+    # A word typed before the text arrives waits for it. Since Dec 3, 2026 (round 4) a typed word lights the
+    # sky and its list opens from the word bar, so this runs on a page of its own, with no verse open.
+    page.close(); page = ctx.new_page()
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script(SLOW_TEXT)
+    page.goto('http://127.0.0.1:8765/index.html?from=library')
+    page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
     page.fill('#q', 'heavens'); page.press('#q', 'Enter')
     waiting = page.inner_text('#results .meta')
-    check('word search waits for the verse text', 'still loading' in waiting, waiting)
-    page.wait_for_function('window.__sky.textLoaded', timeout=60000); page.wait_for_timeout(300)
-    filled = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#speak').disabled, document.querySelector('#links .link span') !== null]")
-    check('verse fills in when the text arrives', filled[0].startswith('When I consider thy heavens') and filled[1] is False and filled[2], filled[0][:40])
-    meta = page.inner_text('#results .meta')
-    check('the waiting word search runs when the text arrives', 'shines in' in meta, meta)
-    check('no console errors (verse text loading late)', not errors, errors[:3])
+    check('word search waits for the verse text', 'still loading' in waiting and page.evaluate('window.__sky.textLoaded') is False, waiting)
+    page.wait_for_function('window.__sky.textLoaded && window.__sky.lit !== null', timeout=60000); page.wait_for_timeout(300)
+    ran = page.evaluate("[window.__sky.lit.word, window.__sky.lit.count, document.querySelector('#results').hidden, document.querySelector('#wb-count').textContent]")
+    check('the waiting word search runs when the text arrives', ran == ['heavens', 127, True, '127 verses'], ran)
+    check('no console errors (word typed before the text)', not errors, errors[:3])
     ctx.close()
     # 7. keyboard and screen readers
     ctx, page, errors = new_page(viewport={'width': 1280, 'height': 800})
@@ -167,10 +187,13 @@ def round2(b):
     page.keyboard.press('Escape'); page.wait_for_timeout(200)
     check('Escape closes the verse and focus goes back to the search box', page.evaluate("document.querySelector('#panel').hidden && document.activeElement.id === 'q'"))
     page.fill('#q', 'light'); page.press('#q', 'Enter'); page.wait_for_timeout(300)
-    check('search results are buttons', page.evaluate("[...document.querySelectorAll('#results .item')].every(e => e.tagName === 'BUTTON')"))
-    for _ in range(8):
-        if page.evaluate("document.activeElement.classList.contains('item')"): break
+    # Since round 4 the list of a lit word opens from List in the word bar; from the keyboard, focus moves into it.
+    for _ in range(6):
+        if page.evaluate("document.activeElement.id") == 'wb-list': break
         page.keyboard.press('Tab')
+    page.keyboard.press('Enter'); page.wait_for_timeout(300)
+    check('search results are buttons', page.evaluate("(() => { const a = [...document.querySelectorAll('#results .item')]; return a.length === 80 && a.every(e => e.tagName === 'BUTTON'); })()"))
+    check('Enter on List moves focus to the first verse in it', page.evaluate("document.activeElement === document.querySelector('#results .item')"))
     page.keyboard.press('Enter'); page.wait_for_timeout(300)
     check('Enter on a search result opens it', page.evaluate("window.__sky.selected >= 0 && document.querySelector('#results').hidden"))
     check('no console errors (keyboard)', not errors, errors[:3])
@@ -208,6 +231,303 @@ def round2(b):
     moving = fps(30)
     check('moving: every frame is drawn', moving >= 58, moving)
     check('no console errors (idle redraw)', not errors, errors[:3])
+    ctx.close()
+
+# Round 4 helpers. A stand-in for the device's speech: it records what is read, and the test ends each verse.
+FAKE_SPEECH = """(() => { let cur = null; window.__said = [];
+  const synth = { speaking: false, pending: false, paused: false, getVoices: () => [], addEventListener() {}, removeEventListener() {},
+    speak(u) { window.__said.push(u.text); cur = u; this.speaking = true; },
+    cancel() { const u = cur; cur = null; this.speaking = false; if (u && u.onerror) u.onerror({ error: 'interrupted' }); } };
+  window.__endVerse = () => { const u = cur; cur = null; synth.speaking = false; if (u && u.onend) u.onend({}); };
+  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  window.SpeechSynthesisUtterance = function (text) { this.text = text; }; })()"""
+# A phone's share sheet, recorded.
+SHARE_SHEET = "(() => { window.__shared = []; Object.defineProperty(navigator, 'share', { value: (d) => { window.__shared.push(d); return Promise.resolve(); }, configurable: true }); })()"
+# No share sheet (most desktop browsers): the link is copied instead, recorded.
+NO_SHARE_SHEET = """(() => { try { delete Navigator.prototype.share; } catch (e) {} window.__copied = [];
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } }, configurable: true }); })()"""
+OPENING_PLAYED = "try { sessionStorage.setItem('sky.opening', 'played'); } catch (e) {}"
+# The middle of the first place a word appears in the open verse.
+WORD_POINT = """(w) => { const walker = document.createTreeWalker(document.querySelector('#vtext'), NodeFilter.SHOW_TEXT);
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) { const i = t.nodeValue.indexOf(w); if (i < 0) continue;
+    const r = document.createRange(); r.setStart(t, i); r.setEnd(t, i + w.length); const b = r.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; } return null; }"""
+ONE_LINE = """(sel) => [...document.querySelectorAll(sel)].every((el) => { const r = document.createRange(); r.selectNodeContents(el);
+  return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size === 1; })"""
+RECT = "(sel) => JSON.parse(JSON.stringify(document.querySelector(sel).getBoundingClientRect()))"
+MARKED = "[...document.querySelectorAll('#vtext mark')].map((m) => m.textContent)"
+BOOKS = json.load(open(os.path.join(ROOT, 'data/books.json')))['books']
+BOOK_START = [0]
+for _b in BOOKS: BOOK_START.append(BOOK_START[-1] + sum(_b['chapters']))
+REF_TOKEN = lambda ref: ref.replace(' ', '+').replace(':', '%3A')
+
+def round4(b):
+    """Dec 3, 2026, round 4: Light up a word. A word lights every verse that holds it, part of a word too ("light" also
+    lights "delight"). Tap a word in a verse to light it; ‹ › and Read aloud walk the lit verses; the word bar shows where
+    the word appears from Genesis to Revelation and its first and last verse; Share gives a ?word= link that skips the
+    opening, like a verse link (Michael, Dec 3, 2026: "Part of the word as well. Yes")."""
+    base = 'http://127.0.0.1:8765/index.html'
+    def new_page(phone=True, w=375, h=667, inset_top=0, inset_bottom=0, scripts=(OPENING_PLAYED,), **opts):
+        if phone:
+            ctx = b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA, **opts)
+        else:
+            ctx = b.new_context(viewport={'width': w, 'height': h}, **opts)
+        page = ctx.new_page(); errors = []
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        if inset_top or inset_bottom:
+            try:
+                ctx.new_cdp_session(page).send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': inset_top, 'topMax': inset_top, 'bottom': inset_bottom, 'bottomMax': inset_bottom, 'left': 0, 'leftMax': 0, 'right': 0, 'rightMax': 0}})
+            except Exception as e:
+                print(f'INFO  round 4: safe-area emulation not available ({e})')
+        for s in scripts: page.add_init_script(s)
+        return ctx, page, errors
+    def ready(page):
+        page.wait_for_function("window.__sky && window.__sky.ready && window.__sky.textLoaded && document.body.dataset.titleFlight === 'done'", timeout=60000)
+    def settle(page):
+        page.wait_for_function('!window.__sky.flying', timeout=15000); page.wait_for_timeout(300)
+    def type_word(page, w):
+        page.fill('#q', w); page.press('#q', 'Enter'); settle(page)
+    def touch_areas(page, name, which):
+        for label, sel in which:
+            tw, th = page.evaluate(TOUCH, sel)
+            check(f'{name}: {label} touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
+    def first_in_book(hits, bi):
+        return next(k for k in hits if BOOK_START[bi] <= k < BOOK_START[bi + 1])
+    shots = os.path.join(tempfile.gettempdir(), 'bible-night-sky-round4')  # kept out of the repo
+    os.makedirs(shots, exist_ok=True); print('INFO  round 4 screenshots:', shots)
+
+    # iPhone SE: type a word
+    ctx, page, errors = new_page(scripts=(OPENING_PLAYED, FAKE_SPEECH, SHARE_SHEET))
+    page.goto(base); ready(page)
+    type_word(page, 'light')
+    lit = page.evaluate('window.__sky.lit')
+    check('a typed word lights every verse that holds it ("light": 414)', bool(lit) and lit['count'] == 414 and page.evaluate('window.__sky.litStars') == 414, lit and lit['count'])
+    check('part of a word lights too: "delight" in Psalm 1:2', page.evaluate("window.__sky.parseRef('Psalm 1:2')") in lit['hits'])
+    check('a typed word shows the whole sky, list closed', page.evaluate("window.__sky.selected === -1 && document.querySelector('#results').hidden && !document.querySelector('#wordbar').hidden"))
+    title = ' '.join(page.inner_text('#wordbar .wb-title').split())
+    check('word bar: the word and its count', title == '“light” 414 verses', title)
+    ends = [page.inner_text('#wb-first .wb-ref'), page.inner_text('#wb-last .wb-ref')]
+    check('word bar: first and last verse', ends == ['Genesis 1:3', 'Revelation 22:5'], ends)
+    strip = page.evaluate("[document.querySelectorAll('#wb-strip .wb-bar').length, document.querySelectorAll('#wb-strip .wb-bar:not(.none)').length, document.querySelector('#wb-strip').getAttribute('aria-label')]")
+    nbooks = sum(1 for n in lit['counts'] if n)
+    check('word bar: where it appears, Genesis to Revelation', strip[0] == 66 and strip[1] == nbooks and strip[2].startswith(f'Where “light” appears: {nbooks} books, most in '), strip)
+    check('the address carries the word', page.evaluate('location.search + location.hash') == '?word=light', page.evaluate('location.search + location.hash'))
+    box = page.evaluate(RECT, '#wordbar')
+    check('word bar fits the screen', box['left'] >= 0 and box['right'] <= 375, f"{box['left']:.0f}–{box['right']:.0f}")
+    check('verse references in the word bar stay on one line', page.evaluate(ONE_LINE, '#wordbar .wb-ref'))
+    touch_areas(page, 'iPhone SE word bar', [('List', '#wb-list'), ('Share', '#wb-share'), ('× (clear)', '#wb-clear'), ('First', '#wb-first'), ('Last', '#wb-last')])
+    page.screenshot(path=os.path.join(shots, 'r4-se-light.png'))
+    page.click('#wb-list'); page.wait_for_timeout(200)
+    meta = page.inner_text('#results .meta')
+    lay = page.evaluate("[document.querySelector('#results').getBoundingClientRect().top - document.querySelector('#wordbar').getBoundingClientRect().bottom, document.querySelectorAll('#results .item').length, document.querySelector('#wb-list').getAttribute('aria-expanded')]")
+    check('List opens the lit verses under the word bar', meta == '“light” shines in 414 verses · showing the first 80' and lay[0] >= 0 and lay[1] == 80 and lay[2] == 'true', [meta] + lay)
+    page.screenshot(path=os.path.join(shots, 'r4-se-list.png'))
+    page.click('#wb-list'); page.wait_for_timeout(150)
+    check('List again closes it', page.evaluate("document.querySelector('#results').hidden && document.querySelector('#wb-list').getAttribute('aria-expanded') === 'false'"))
+
+    # tap a word in a verse
+    k = page.evaluate("window.__sky.parseRef('Psalm 119:105')")
+    page.evaluate(f'window.__sky.select({k})'); settle(page)
+    hint = page.evaluate("[document.querySelector('#taphint').hidden, document.querySelector('#taphint').textContent]")
+    check('the tap hint shows under a verse', hint == [False, 'Tap a word to light it across the Bible.'], hint)
+    check('the lit word is marked in the verse', page.evaluate(MARKED) == ['light'], page.evaluate(MARKED))
+    pt = page.evaluate(WORD_POINT, 'lamp')
+    page.touchscreen.tap(pt['x'], pt['y']); page.wait_for_timeout(400)
+    lit = page.evaluate('window.__sky.lit')
+    check('tap a word: it lights across the Bible ("lamp": 44)', bool(lit) and lit['word'] == 'lamp' and lit['count'] == 44 and page.evaluate('window.__sky.litStars') == 44, lit and [lit['word'], lit['count']])
+    st = page.evaluate(f"[window.__sky.selected, {MARKED}, document.querySelector('#wb-count').textContent, document.querySelector('#q').value, location.search + location.hash]")
+    check('tap a word: the verse stays open with "lamp" marked, 29 of 44', st[0] == k and st[1] == ['lamp'] and st[2] == '29 of 44' and st[3] == 'lamp', st[1:4])
+    check('tap a word: the address carries the word and the verse', st[4] == '?word=lamp#Psalm+119%3A105', st[4])
+    check('tap a word: the hint goes away for good', page.evaluate("document.querySelector('#taphint').hidden && localStorage.getItem('sky.tapword') === 'used'"))
+    page.screenshot(path=os.path.join(shots, 'r4-se-tap-lamp.png'))
+    hits = lit['hits']
+
+    # walk the lit verses
+    label = page.get_attribute('#next', 'aria-label')
+    page.click('#next'); settle(page)
+    check('› goes to the next verse with the word', page.evaluate('window.__sky.selected') == page.evaluate("window.__sky.parseRef('Psalm 132:17')") and label == 'Next verse with “lamp”' and page.inner_text('#wb-count') == '30 of 44', [page.inner_text('#vref'), label])
+    page.click('#prev'); settle(page)
+    check('‹ goes back', page.evaluate('window.__sky.selected') == k and page.inner_text('#wb-count') == '29 of 44', page.inner_text('#vref'))
+    page.evaluate(f'window.__sky.select({hits[0]})'); settle(page)
+    dis = page.get_attribute('#prev', 'aria-disabled')
+    page.click('#prev', force=True); page.wait_for_timeout(250)
+    check('at the first lit verse, ‹ stays and says so', dis == 'true' and page.evaluate('window.__sky.selected') == hits[0] and page.inner_text('#announce') == 'That was the first verse with “lamp”.', page.inner_text('#announce'))
+
+    # Read aloud walks the lit verses
+    page.click('#speak'); page.wait_for_timeout(100)
+    said = page.evaluate('window.__said')
+    page.evaluate('window.__endVerse()'); settle(page)
+    a = page.evaluate("[window.__sky.selected, window.__said.length, window.__sky.speaking, document.querySelector('#speak').textContent]")
+    check('Read aloud reads a lit verse, flies to the next and reads on', len(said) == 1 and 'chapter 15, verse 17' in said[0] and a == [hits[1], 2, True, '■ Stop'], [said[-1][-40:] if said else None] + a)
+    page.evaluate('window.__endVerse()'); settle(page)
+    check('…and on to the next lit verse', page.evaluate('[window.__sky.selected, window.__said.length]') == [hits[2], 3])
+    page.click('#speak'); page.wait_for_timeout(100)
+    stopped = page.evaluate("[window.__sky.speaking, document.querySelector('#speak').textContent]")
+    page.evaluate('window.__endVerse()'); page.wait_for_timeout(200)
+    check('Stop ends the walk', stopped == [False, '▶ Read aloud'] and page.evaluate('[window.__sky.selected, window.__said.length]') == [hits[2], 3], stopped)
+    page.click('#speak'); page.wait_for_timeout(100); page.click('#next'); settle(page)
+    check('› during Read aloud stops it', page.evaluate('[window.__sky.speaking, window.__sky.selected]') == [False, hits[3]])
+    page.evaluate(f'window.__sky.select({hits[-1]})'); settle(page)
+    page.click('#speak'); page.wait_for_timeout(100); page.evaluate('window.__endVerse()'); page.wait_for_timeout(250)
+    check('Read aloud stops after the last lit verse', page.evaluate('[window.__sky.selected, window.__sky.speaking]') == [hits[-1], False])
+
+    # Share: the phone's share sheet gets the word link, with the open verse
+    page.click('#wb-share'); page.wait_for_timeout(200)
+    shared = page.evaluate('window.__shared')
+    want = base + '?word=lamp#' + REF_TOKEN('Revelation 8:10')
+    check('Share opens the share sheet with the word link', len(shared) == 1 and shared[0]['url'] == want and shared[0]['title'] == 'Bible Night Sky' and 'KJV' not in json.dumps(shared), shared)
+
+    # where it appears: a tap on the strip opens the first lit verse in that book, or in the nearest book that has one
+    counts = lit['counts']
+    def strip_tap(bi):
+        page.click('#close'); page.wait_for_timeout(250)
+        r = page.evaluate(RECT, '#wb-strip')
+        page.touchscreen.tap(r['left'] + (bi + 0.5) * r['width'] / 66, r['top'] + r['height'] / 2); settle(page)
+        return page.evaluate('window.__sky.selected')
+    got = strip_tap(18)
+    check('the strip opens the first lit verse in a book (Psalms)', got == first_in_book(hits, 18), page.inner_text('#vref'))
+    empty = next(bi for bi, n in enumerate(counts) if n == 0)
+    near = next(bb for d in range(66) for bb in (empty - d, empty + d) if 0 <= bb < 66 and counts[bb])
+    got = strip_tap(empty)
+    check(f'the strip on a book without the word ({BOOKS[empty]["name"]}) opens the nearest one ({BOOKS[near]["name"]})', got == first_in_book(hits, near), page.inner_text('#vref'))
+
+    # First and Last
+    page.click('#close'); page.wait_for_timeout(250)
+    page.click('#wb-first'); settle(page); first = page.inner_text('#vref')
+    page.click('#close'); page.wait_for_timeout(250)
+    page.click('#wb-last'); settle(page); last = page.inner_text('#vref')
+    check('First and Last open the first and last lit verse', [first, last] == ['— Genesis 15:17', '— Revelation 8:10'], [first, last])
+
+    # Sky keeps the word lit; Wander picks among the lit verses
+    page.click('#home'); settle(page)
+    st = page.evaluate("[window.__sky.selected, window.__sky.lit && window.__sky.lit.word, window.__sky.litStars, location.search + location.hash, document.querySelector('#wb-count').textContent]")
+    check('Sky keeps the word lit and shows the whole sky', st == [-1, 'lamp', 44, '?word=lamp', '44 verses'], st)
+    picks = []
+    for _ in range(5):
+        page.click('#wander'); page.wait_for_timeout(200); picks.append(page.evaluate('window.__sky.selected'))
+    check('Wander picks among the lit verses', all(p in hits for p in picks), [page.evaluate(f'window.__sky.refOf({p})') for p in picks])
+    settle(page)
+
+    # × clears the word; the verse stays open; a tap does not pop up the phone's keyboard
+    page.click('#wb-clear'); page.wait_for_timeout(250)
+    st = page.evaluate(f"[window.__sky.lit, window.__sky.litStars, document.querySelector('#wordbar').hidden, location.search, document.querySelector('#q').value, document.activeElement.id, {MARKED}.length, window.__sky.selected >= 0]")
+    check('× clears the lit word, the verse stays open', st[:5] == [None, 0, True, '', ''] and st[5] != 'q' and st[6] == 0 and st[7] is True, st)
+    page.click('#speak'); page.wait_for_timeout(100); sel = page.evaluate('window.__sky.selected'); page.evaluate('window.__endVerse()'); page.wait_for_timeout(250)
+    check('with no word lit, Read aloud reads the one verse', page.evaluate('[window.__sky.selected, window.__sky.speaking]') == [sel, False])
+
+    # messages, a straight apostrophe, a phrase
+    page.fill('#q', 'a'); page.press('#q', 'Enter'); page.wait_for_timeout(200)
+    m1 = page.inner_text('#results .meta')
+    check('one letter asks for two', m1 == 'Type two letters or more to light a word.', m1)
+    page.fill('#q', 'xyzzy'); page.press('#q', 'Enter'); page.wait_for_timeout(200)
+    m2 = page.inner_text('#results .meta')
+    check('a word that is not there says so and lights nothing', m2 == 'No verse or reference matches “xyzzy”.' and page.evaluate('window.__sky.lit') is None, m2)
+    type_word(page, "lord's")
+    lit = page.evaluate('window.__sky.lit'); p241 = page.evaluate("window.__sky.parseRef('Psalm 24:1')")
+    page.evaluate(f'window.__sky.select({p241})'); settle(page)
+    check('"lord\'s" finds "Lord’s" (Psalm 24:1) and marks it', lit['count'] == 131 and p241 in lit['hits'] and page.evaluate(MARKED) == ['Lord’s'], [lit['count'], page.evaluate(MARKED)])
+    type_word(page, 'Fear  NOT')
+    check('a phrase lights too, and its link reads ?word=fear+not', page.evaluate('[window.__sky.lit.word, window.__sky.lit.count, location.search]') == ['fear not', 62, '?word=fear+not'], page.evaluate('location.search'))
+    check('no "KJV" anywhere on the page (round 4)', 'KJV' not in page.inner_text('body'))
+    check('no console errors (round 4, iPhone SE)', not errors, errors[:3])
+    ctx.close()
+
+    # iPhone 15 Pro: a shared word link skips the opening, like a verse link
+    ctx, page, errors = new_page(w=393, h=852, inset_top=59, inset_bottom=34, scripts=(MARKS,))
+    page.goto(base + '?word=light')
+    page.wait_for_function("window.__sky && window.__sky.ready && window.__sky.lit && document.body.dataset.titleFlight === 'done'", timeout=60000); page.wait_for_timeout(600)
+    st = page.evaluate("[!!window.__tl.meteors, !!document.querySelector('#loading'), window.__sky.lit.count, document.querySelector('#q').value, document.querySelector('#wordbar').hidden]")
+    check('a shared word link skips the opening and lights the word', st == [False, False, 414, 'light', False], st)
+    top = page.evaluate(RECT, '#wordbar')['top']
+    check('iPhone 15 Pro: word bar clears the top safe area', top >= 59, top)
+    touch_areas(page, 'iPhone 15 Pro word bar', [('List', '#wb-list'), ('Share', '#wb-share'), ('× (clear)', '#wb-clear'), ('First', '#wb-first'), ('Last', '#wb-last')])
+    page.screenshot(path=os.path.join(shots, 'r4-15pro-shared.png'))
+    page.goto(base + '?word=lamp#Psalm+119:105')
+    page.wait_for_function('window.__sky && window.__sky.ready && window.__sky.lit && window.__sky.selected >= 0', timeout=60000); settle(page)
+    st = page.evaluate(f"[document.querySelector('#vref').textContent, {MARKED}, document.querySelector('#wb-count').textContent]")
+    check('a shared word link with a verse opens it with the word marked', st == ['— Psalm 119:105', ['lamp'], '29 of 44'], st)
+    gap = page.evaluate(RECT, '#panel')['top'] - page.evaluate(RECT, '#wordbar')['bottom']
+    check('iPhone 15 Pro: the open verse sits clear of the word bar', gap > 0, round(gap))
+    check('verse reference stays on one line', page.evaluate(ONE_LINE, '#vref'))
+    touch_areas(page, 'iPhone 15 Pro, verse open', [('List', '#wb-list'), ('Share', '#wb-share'), ('× (clear)', '#wb-clear')])
+    page.screenshot(path=os.path.join(shots, 'r4-15pro-verse.png'))
+    check('no console errors (round 4, iPhone 15 Pro)', not errors, errors[:3])
+    ctx.close()
+
+    # a word link waits for the verse text, then lights
+    ctx, page, errors = new_page(scripts=(OPENING_PLAYED, SLOW_TEXT))
+    page.goto(base + '?word=light')
+    page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000); page.wait_for_timeout(300)
+    w = page.evaluate("[window.__sky.textLoaded, document.querySelector('#wordbar').hidden, document.querySelector('#wordbar').classList.contains('waiting'), document.querySelector('#wb-count').textContent]")
+    check('a word link waits for the verse text', w == [False, False, True, 'lighting… the verses are still loading'], w)
+    page.wait_for_function('window.__sky.lit !== null', timeout=60000); page.wait_for_timeout(200)
+    check('…then lights the word', page.evaluate("[window.__sky.lit.count, document.querySelector('#wb-count').textContent, document.querySelector('#wordbar').classList.contains('waiting')]") == [414, '414 verses', False])
+    check('no console errors (word link, text loading late)', not errors, errors[:3])
+    ctx.close()
+
+    # reduced motion: a typed word jumps to the whole sky
+    ctx, page, errors = new_page(reduced_motion='reduce')
+    page.goto(base); ready(page)
+    page.fill('#q', 'light'); page.press('#q', 'Enter')
+    check('reduced motion: a typed word jumps to the whole sky', page.evaluate('[window.__sky.flying, window.__sky.lit.count]') == [False, 414])
+    check('no console errors (round 4, reduced motion)', not errors, errors[:3])
+    ctx.close()
+
+    # idle redraw with a word lit
+    ctx, page, errors = new_page(scripts=(STEPPED_CLOCK,))
+    page.goto(base + '?word=light')
+    for _ in range(600):
+        if page.evaluate('!!(window.__sky && window.__sky.ready && window.__sky.lit)'): break
+        time.sleep(0.1)
+    page.evaluate('window.__step(90)')
+    f0 = page.evaluate('window.__sky.frames')
+    for _ in range(120): page.evaluate('window.__step(1)')
+    idle = round((page.evaluate('window.__sky.frames') - f0) * 60 / 120, 1)
+    check('idle with a word lit: the twinkle still draws 20 to 30 frames a second', 20 <= idle <= 30, idle)
+    check('no console errors (round 4, idle)', not errors, errors[:3])
+    ctx.close()
+
+    # desktop: keyboard, click a word, copy the link, panel under the word bar, odd word links
+    ctx, page, errors = new_page(phone=False, w=1280, h=800, scripts=(OPENING_PLAYED, NO_SHARE_SHEET))
+    page.goto(base); ready(page)
+    page.focus('#q'); page.keyboard.type('light'); page.keyboard.press('Enter'); settle(page)
+    for _ in range(6):
+        if page.evaluate('document.activeElement.id') == 'wb-list': break
+        page.keyboard.press('Tab')
+    page.keyboard.press('Enter'); page.wait_for_timeout(200)
+    into = page.evaluate("document.activeElement === document.querySelector('#results .item')")
+    page.keyboard.press('Escape'); page.wait_for_timeout(150)
+    check('keyboard: List opens the list with focus on its first verse; Escape closes it and returns to List', into and page.evaluate("document.querySelector('#results').hidden && document.activeElement.id === 'wb-list'"))
+    page.keyboard.press('Enter'); page.wait_for_timeout(200); page.keyboard.press('Enter'); settle(page)
+    opened = page.evaluate('window.__sky.selected')
+    page.keyboard.press('Escape'); page.wait_for_timeout(200)
+    check('keyboard: a verse picked from the list opens; Escape goes back to List', opened == page.evaluate('window.__sky.lit.hits[0]') and page.evaluate("document.querySelector('#panel').hidden && document.activeElement.id === 'wb-list'"))
+    k = page.evaluate("window.__sky.parseRef('Psalm 119:105')")
+    page.evaluate(f'window.__sky.select({k})'); settle(page)
+    gap = page.evaluate(RECT, '#panel')['top'] - page.evaluate(RECT, '#wordbar')['bottom']
+    check('desktop: the verse panel sits below the word bar', gap >= 0, round(gap))
+    hint = page.inner_text('#taphint')
+    pt = page.evaluate(WORD_POINT, 'path')
+    page.mouse.click(pt['x'], pt['y']); page.wait_for_timeout(300)
+    check('desktop: click a word to light it', hint == 'Click a word to light it across the Bible.' and page.evaluate('window.__sky.lit.word') == 'path', hint)
+    a, z = page.evaluate(WORD_POINT, 'Thy'), page.evaluate(WORD_POINT, 'feet')
+    page.mouse.move(a['x'] - 12, a['y']); page.mouse.down(); page.mouse.move(z['x'], z['y'], steps=6); page.mouse.up(); page.wait_for_timeout(200)
+    check('desktop: selecting words to copy them lights nothing new', page.evaluate('window.__sky.lit.word') == 'path')
+    page.evaluate('getSelection().removeAllRanges()')
+    page.click('#wb-share'); page.wait_for_timeout(200)
+    copied, note = page.evaluate('window.__copied'), page.inner_text('#wb-note')
+    check('desktop: Share copies the link where there is no share sheet', copied == [base + '?word=path#' + REF_TOKEN('Psalm 119:105')] and note == 'Link copied', [copied, note])
+    page.screenshot(path=os.path.join(shots, 'r4-desktop.png'))
+    page.focus('#wb-clear'); page.keyboard.press('Enter'); page.wait_for_timeout(200)
+    check('keyboard: × clears the word and puts focus in the search box', page.evaluate("window.__sky.lit === null && document.activeElement.id === 'q'"))
+    check('no console errors (round 4, desktop)', not errors, errors[:3])
+    for q in ['%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E', 'a', 'x' * 41, '%E0%A4%A']:
+        page.goto(base + '?word=' + q)
+        page.wait_for_function('window.__sky && window.__sky.ready && window.__sky.textLoaded', timeout=60000); page.wait_for_timeout(300)
+        ok = page.evaluate("window.__sky.lit === null && document.querySelector('#wordbar').hidden && document.querySelectorAll('img').length === 0 && document.querySelector('#q').value === ''")
+        check(f'odd word link is ignored: ?word={q[:28]}', ok)
+    check('no console errors (odd word links)', not errors, errors[:3])
     ctx.close()
 
 def run(page, errors):
@@ -269,8 +589,12 @@ try:
         page.click('#home'); page.wait_for_timeout(1800)
         check('door with no verse just opens the hall', page.locator('#door').get_attribute('href') == 'https://tnvolman-logos.vercel.app/?from=sky', page.locator('#door').get_attribute('href'))
         page.fill('#q', 'light'); page.press('#q', 'Enter'); page.wait_for_timeout(1500)
-        meta = page.inner_text('#results .meta'); check('word search lists matches', 'verses' in meta, meta)
+        lit = page.evaluate('window.__sky.lit')
+        check('word search lights the matching stars', bool(lit) and lit['count'] == 414 and page.evaluate('window.__sky.litStars') == 414, lit and lit['count'])
         page.screenshot(path=os.path.join(ROOT, 'shots/word-light.png'))
+        page.click('#wb-list'); page.wait_for_timeout(200)
+        meta = page.inner_text('#results .meta'); check('word search lists matches', meta == '“light” shines in 414 verses · showing the first 80', meta)
+        page.click('#wb-list')
         voices = page.evaluate('window.__sky.voices || []'); print('INFO  voices in headless Chromium:', len(voices), voices[:5])
         page.goto('http://127.0.0.1:8765/index.html#%E0%A4%A'); page.reload()
         page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000); page.wait_for_timeout(1500)
@@ -306,6 +630,8 @@ try:
         round1_phone(b, 'iPhone 15 Pro', 393, 852, 59, 34)
         # round 2 review fixes
         round2(b)
+        # round 4: Light up a word
+        round4(b)
         b.close()
 finally:
     srv.terminate()

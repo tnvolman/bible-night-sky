@@ -5,10 +5,12 @@ By Michael McClanahan (@tnvolman).
 Every verse of the King James Bible (1769) is a star. The 66 books lie along one spiral arm, from Genesis at the core to Revelation at the rim. Old Testament stars are gold and New Testament stars are blue. Cross-references are arcs of light between the stars.
 
 - Drag to orbit, pinch or scroll to zoom, and tap a star to read it. Its connected verses light up, and tapping one of them flies you there.
-- Search for a reference (`John 3:16`, `1 Cor 13`, `Psalm 23`) or a word (`light`). A word search lights up every verse that contains it.
+- Search for a reference (`John 3:16`, `1 Cor 13`, `Psalm 23`) or a word (`light`).
+- Light up a word: a word lights every verse that contains it, part of a word too, so `light` also lights "delight" and "lightning". Tap a word in an open verse to light it the same way. The word bar under the search box shows how many verses hold the word, where it appears from Genesis to Revelation (tap the strip to open the first lit verse in that book) and its first and last verse. List shows the lit verses, Share sends a link to the word, and × clears it.
+- While a word is lit, ‹ › step through the lit verses only, and Read aloud reads them one after another until you press Stop.
 - Read aloud uses the device's own speech voices and picks the most natural one available. You can change the voice in the panel.
-- Deep links work too, for example `index.html#John+3:16`.
-- Keyboard: Tab reaches every control, connected verse and search result; Enter or Space opens one, and Escape closes a verse.
+- Deep links work too, for example `index.html#John+3:16` for a verse, `index.html?word=light` for a lit word, or `index.html?word=lamp#Psalm+119:105` for both. Like a verse link, a word link opens without the title opening.
+- Keyboard: Tab reaches every control and connected verse; Enter or Space opens one. List opens the lit verses with the focus on the first one. Escape closes the list or a verse.
 
 ## Run locally
     python3 -m http.server 8765    # then open http://127.0.0.1:8765/
@@ -23,7 +25,9 @@ To rebuild the data, run `python3 tools/preprocess.py`. It reads its inputs from
 
 ## Tests
     node tools/selftest.mjs        # data checks
-    python3 tools/browsertest.py   # headless Chromium: counts, search, tap, mobile, console errors, screenshots
+    node tools/doortest.mjs        # the Library door links
+    node tools/wordtest.mjs        # light up a word: matching, walking, marks, word links
+    python3 tools/browsertest.py   # headless Chromium: counts, search, tap, light up a word, phones, keyboard, console errors, screenshots
 
 Scripture from the King James Bible (1769). Public domain.
 Cross-references from OpenBible.info (CC BY), derived from the Treasury of Scripture Knowledge.

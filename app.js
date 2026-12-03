@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fromLibrary, hashQuery } from './door.js';
+import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -102,13 +103,13 @@ controls.zoomSpeed = 1.1;
 
 const uniforms = { uScale: { value: 1 }, uTime: { value: 0 } };
 const starVS = `
-attribute float aSize; attribute vec3 aColor; uniform float uScale; uniform float uTime; uniform float uBoost;
+attribute float aSize; attribute vec3 aColor; uniform float uScale; uniform float uTime; uniform float uBoost; uniform float uGain;
 varying vec3 vColor;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position,1.0);
   float tw = 0.85 + 0.15*sin(uTime*1.3 + position.x*12.9898 + position.z*78.233);
   gl_PointSize = clamp(aSize*uScale/-mv.z, 2.0, 70.0) * (1.0 + uBoost*0.25*sin(uTime*3.0));
-  vColor = aColor*tw;
+  vColor = aColor*tw*uGain;
   gl_Position = projectionMatrix*mv;
 }`;
 const starFS = `
@@ -119,7 +120,7 @@ void main(){
   gl_FragColor = vec4(vColor*(glow*0.75 + core*0.9), 1.0);
 }`;
 function starMaterial(boost = 0) {
-  return new THREE.ShaderMaterial({ uniforms: { ...uniforms, uBoost: { value: boost } }, vertexShader: starVS, fragmentShader: starFS, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+  return new THREE.ShaderMaterial({ uniforms: { ...uniforms, uBoost: { value: boost }, uGain: { value: 1 } }, vertexShader: starVS, fragmentShader: starFS, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
 }
 function pointsGeom(p, c, s) {
   const g = new THREE.BufferGeometry();
@@ -131,6 +132,7 @@ function pointsGeom(p, c, s) {
 const stars = new THREE.Points(pointsGeom(pos, col, size), starMaterial());
 stars.frustumCulled = false;
 scene.add(stars);
+const starGain = stars.material.uniforms.uGain; // the rest of the sky dims while a word is lit
 
 // faint background dust (not verses) and the galactic core glow
 {
@@ -314,12 +316,23 @@ function select(k, travel = true) {
   sp.set(a.toArray(), 0); sc.set([1.3, 1.25, 1.1], 0); ss[0] = 4.5;
   for (let i = 0; i < n; i++) { sp.set(P(nb[i]).toArray(), 3 * i + 3); sc.set([col[3 * nb[i]] * 1.4 + 0.2, col[3 * nb[i] + 1] * 1.4 + 0.2, col[3 * nb[i] + 2] * 1.4 + 0.2], 3 * i + 3); ss[i + 1] = 2.6; }
   litStars.geometry.dispose(); litStars.geometry = pointsGeom(sp, sc, ss);
-  lineGain.value = 0.45;
+  setGains();
   showPanel(k); setOffset(true);
   if (travel) flyTo(a);
-  history.replaceState(null, '', '#' + encodeURIComponent(refOf(k)).replace(/%20/g, '+'));
+  syncUrl();
+  updateWalk(); renderWordBar();
   dispatchEvent(new Event('sky:verse'));
   wake();
+}
+// The address bar always holds what is on screen, so it can be shared: ?word=lamp#Psalm+119:105
+const refToken = (k) => encodeURIComponent(refOf(k)).replace(/%20/g, '+');
+function syncUrl() {
+  history.replaceState(null, '', location.pathname + (lit ? wordQuery(lit.word) : '') + (selected >= 0 ? '#' + refToken(selected) : ''));
+}
+// Dimmer lines while a verse is open; the rest of the sky dims while a word is lit.
+function setGains() {
+  starGain.value = lit ? 0.5 : 1;
+  lineGain.value = selected >= 0 ? 0.45 : lit ? 0.6 : 1;
 }
 // Focus: opening a verse moves focus to the panel and announces it; closing hands focus back to what opened it.
 const announcer = $('#announce');
@@ -328,15 +341,16 @@ const shown = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
 function announce(msg) { announcer.textContent = ''; setTimeout(() => { announcer.textContent = msg; }, 60); }
 function clearSelection() {
   const hadFocus = panelEl.contains(document.activeElement);
-  selected = -1; lineGain.value = 1; panelEl.hidden = true; setOffset(false); stopSpeaking();
+  selected = -1; panelEl.hidden = true; setOffset(false); stopSpeaking(); setGains();
   pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
   litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
-  history.replaceState(null, '', location.pathname);
+  syncUrl();
+  updateWalk(); renderWordBar();
   dispatchEvent(new Event('sky:verse'));
   wake();
   if (hadFocus || document.activeElement === document.body) {
-    // a search result that opened it is gone with the results, so the search box takes the focus instead
-    const back = shown(opener) ? opener : opener && $('#results').contains(opener) ? $('#q') : null;
+    // a verse picked from the list: the list is gone, so the List button (or the search box) takes the focus instead
+    const back = shown(opener) ? opener : opener && $('#results').contains(opener) ? (shown($('#wb-list')) ? $('#wb-list') : $('#q')) : null;
     if (back) back.focus({ preventScroll: true });
   }
   opener = null;
@@ -345,10 +359,26 @@ function clearSelection() {
 function snippet(s, n = 90) { return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s; }
 const NO_TEXT = 'The verse text did not load. Check the connection and reload the page.';
 const verseLine = (k) => (text ? text[k] : textFailed ? NO_TEXT : 'Loading verse…');
-function fillPanel(k) {
-  const vt = $('#vtext');
-  vt.textContent = verseLine(k);
+// The verse, with the lit word marked wherever it appears in it.
+function renderVerseText(k) {
+  const vt = $('#vtext'), line = verseLine(k);
+  const marks = lit && text ? markRanges(line, lit.word) : [];
+  if (!marks.length) vt.textContent = line;
+  else {
+    vt.replaceChildren();
+    let at = 0;
+    for (const [a, b] of marks) {
+      if (a > at) vt.append(line.slice(at, a));
+      const m = document.createElement('mark'); m.textContent = line.slice(a, b); vt.append(m);
+      at = b;
+    }
+    if (at < line.length) vt.append(line.slice(at));
+  }
   vt.classList.toggle('loading', !text);
+  $('#taphint').hidden = !text || tapHintUsed();
+}
+function fillPanel(k) {
+  renderVerseText(k);
   $('#speak').disabled = !text;
   $('#vref').textContent = '— ' + refOf(k);
   const nb = neighbors(k);
@@ -364,7 +394,7 @@ function fillPanel(k) {
   }
 }
 function showPanel(k) {
-  stopSpeaking();
+  if (!continuing) stopSpeaking(); // Read aloud walking a lit word keeps going
   if (panelEl.hidden) { const a = document.activeElement; opener = a && a !== document.body && !panelEl.contains(a) ? a : null; }
   panelEl.hidden = false;
   fillPanel(k);
@@ -386,12 +416,36 @@ textReady.then(() => {
   if (selected >= 0) fillPanel(selected);
 });
 $('#close').onclick = clearSelection;
-$('#prev').onclick = () => selected > 0 && select(selected - 1);
-$('#next').onclick = () => selected >= 0 && selected < N - 1 && select(selected + 1);
-$('#home').onclick = () => { clearSelection(); clearSearch(); flyHome(); };
+// ‹ › step through the verses in Bible order, or, while a word is lit, through the lit verses only.
+function walkTo(dir) {
+  if (selected < 0) return;
+  if (lit) {
+    const k = dir > 0 ? nextHit(lit.hits, selected) : prevHit(lit.hits, selected);
+    if (k >= 0) select(k);
+    else announce(`That was the ${dir > 0 ? 'last' : 'first'} verse with “${lit.word}”.`);
+    return;
+  }
+  const k = selected + dir;
+  if (k >= 0 && k < N) select(k);
+}
+function updateWalk() {
+  const p = $('#prev'), n = $('#next');
+  p.setAttribute('aria-label', lit ? `Previous verse with “${lit.word}”` : 'Previous verse');
+  n.setAttribute('aria-label', lit ? `Next verse with “${lit.word}”` : 'Next verse');
+  const first = selected < 0 || (lit ? prevHit(lit.hits, selected) < 0 : selected === 0);
+  const last = selected < 0 || (lit ? nextHit(lit.hits, selected) < 0 : selected === N - 1);
+  p.setAttribute('aria-disabled', String(first)); n.setAttribute('aria-disabled', String(last));
+  p.classList.toggle('lit', !!lit); n.classList.toggle('lit', !!lit);
+}
+$('#prev').onclick = () => walkTo(-1);
+$('#next').onclick = () => walkTo(1);
+// Sky keeps a lit word lit, so the whole pattern shows; × in the word bar clears it.
+$('#home').onclick = () => { clearSelection(); closeList(); flyHome(); };
 $('#wander').onclick = () => {
-  let k; do { k = Math.floor(Math.random() * N); } while (deg[k] < 6);
-  clearSearch(); select(k);
+  let k;
+  if (lit) k = lit.hits[Math.floor(Math.random() * lit.hits.length)]; // wander among the lit verses
+  else do { k = Math.floor(Math.random() * N); } while (deg[k] < 6);
+  closeList(); select(k);
 };
 
 // picking: nearest projected star to the tap
@@ -417,7 +471,7 @@ canvas.addEventListener('pointerdown', (ev) => { down = { x: ev.clientX, y: ev.c
 canvas.addEventListener('pointerup', (ev) => {
   if (!down) return; const moved = Math.hypot(ev.clientX - down.x, ev.clientY - down.y), dt = performance.now() - down.t; down = null;
   if (moved > 8 || dt > 600) return;
-  $('#results').hidden = true;
+  closeList();
   const k = pick(ev.clientX, ev.clientY);
   if (k >= 0) select(k);
 });
@@ -441,47 +495,202 @@ function parseRef(q) {
   return chStart[b][c - 1] + v - 1;
 }
 sky.parseRef = parseRef;
-function clearSearch() { $('#results').hidden = true; searchStars.geometry.dispose(); searchStars.geometry = new THREE.BufferGeometry(); wake(); }
-function search(q) {
-  q = q.trim(); if (!q) { clearSearch(); return { kind: 'none' }; }
-  const k = parseRef(q);
-  if (k >= 0) { clearSearch(); select(k); $('#q').blur(); return { kind: 'ref', k }; }
-  const box = $('#results'); box.replaceChildren(); box.hidden = false;
-  const meta = document.createElement('div'); meta.className = 'meta';
-  box.appendChild(meta);
-  if (!text) {
-    // a word search needs the verse text; run it the moment the text arrives
-    meta.textContent = textFailed ? NO_TEXT : `Searching for “${q}”… the verses are still loading.`;
-    if (!textFailed) textReady.then(() => { if (!box.hidden && $('#q').value.trim() === q) search(q); }, () => { meta.textContent = NO_TEXT; });
-    announce(meta.textContent);
-    return { kind: 'waiting' };
+const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
+
+// ---------- light up a word ----------
+// A word lights every verse that contains it, part of a word included (Michael, Dec 3, 2026: "Part of the word as well.").
+// It stays lit until × in the word bar clears it or another word replaces it.
+let lit = null, waitingWord = '', foldedText = null;
+const litIndex = () => foldedText || (foldedText = text.map(fold));
+function lightWord(w, { overview = false } = {}) {
+  const hits = findWord(litIndex(), w);
+  if (!hits.length) return 0;
+  lit = { word: w, hits, counts: perBook(hits, vBook, books.length) };
+  waitingWord = '';
+  const n = hits.length, sp = new Float32Array(n * 3), sc = new Float32Array(n * 3), ss = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    const i = hits[j];
+    sp[3 * j] = pos[3 * i]; sp[3 * j + 1] = pos[3 * i + 1]; sp[3 * j + 2] = pos[3 * i + 2];
+    sc[3 * j] = 1.0; sc[3 * j + 1] = 0.84; sc[3 * j + 2] = 0.5; ss[j] = 3.2;
   }
-  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`\\b${esc}\\b`, 'i');
-  const hits = []; for (let i = 0; i < N; i++) if (re.test(text[i])) hits.push(i);
-  meta.textContent = hits.length ? `“${q}” shines in ${hits.length.toLocaleString()} verse${hits.length > 1 ? 's' : ''}${hits.length > 80 ? ' · showing the first 80' : ''}` : `No verse or reference matches “${q}”.`;
-  for (const i of hits.slice(0, 80)) {
+  searchStars.geometry.dispose(); searchStars.geometry = pointsGeom(sp, sc, ss);
+  searchStars.material.uniforms.uBoost.value = reducedMotion.matches ? 0 : 0.6;
+  if (overview) { if (selected >= 0) clearSelection(); flyHome(); } // a typed word: show the whole sky lit
+  setGains(); renderWordBar(); updateWalk(); syncUrl();
+  if (selected >= 0) renderVerseText(selected);
+  wake(300);
+  return n;
+}
+function clearWord(say = false) {
+  if (!lit && !waitingWord) return;
+  lit = null; waitingWord = '';
+  searchStars.geometry.dispose(); searchStars.geometry = new THREE.BufferGeometry();
+  closeList(); setGains(); renderWordBar(); updateWalk(); syncUrl();
+  if (selected >= 0) renderVerseText(selected);
+  wake();
+  if (say) announce('The lit word is cleared.');
+}
+function announceLit() {
+  if (!lit) return;
+  const { word, hits } = lit, a = refOf(hits[0]), b = refOf(hits[hits.length - 1]);
+  announce(`“${word}” shines in ${plural(hits.length, 'verse')}${hits.length > 1 ? `, from ${a} to ${b}` : `, ${a}`}.`);
+}
+
+// The word bar: the word and its count, where it appears from Genesis to Revelation, its first and last verse.
+const wordBar = $('#wordbar'), strip = $('#wb-strip');
+const bars = books.map((b, bi) => { const s = document.createElement('span'); s.className = 'wb-bar' + (bi >= NT ? ' nt' : ''); strip.append(s); return s; });
+function renderWordBar() {
+  document.body.classList.toggle('word-lit', !!lit);
+  document.body.classList.toggle('reading', selected >= 0);
+  if (!lit && !waitingWord) { wordBar.hidden = true; measureWordBar(); return; }
+  wordBar.hidden = false;
+  $('#wb-word').textContent = `“${lit ? lit.word : waitingWord}”`;
+  if (!lit) {
+    $('#wb-count').textContent = textFailed ? 'the verses did not load' : 'lighting… the verses are still loading';
+    wordBar.classList.add('waiting'); measureWordBar(); return;
+  }
+  wordBar.classList.remove('waiting');
+  const { hits, counts } = lit, at = selected >= 0 ? hitIndex(hits, selected) : -1;
+  $('#wb-count').textContent = at >= 0 ? `${(at + 1).toLocaleString()} of ${hits.length.toLocaleString()}` : plural(hits.length, 'verse');
+  const max = Math.max(...counts);
+  counts.forEach((n, bi) => {
+    bars[bi].style.setProperty('--h', n ? (0.2 + 0.8 * Math.sqrt(n / max)).toFixed(3) : '0');
+    bars[bi].classList.toggle('none', !n);
+    bars[bi].title = n ? `${books[bi].name}: ${plural(n, 'verse')}` : '';
+  });
+  const top = counts.map((n, bi) => [n, bi]).filter(([n]) => n).sort((x, y) => y[0] - x[0]).slice(0, 3).map(([n, bi]) => `${books[bi].name} ${n}`);
+  strip.setAttribute('aria-label', `Where “${lit.word}” appears: ${plural(counts.filter(Boolean).length, 'book')}, most in ${top.join(', ')}`);
+  $('#wb-first .wb-ref').textContent = refOf(hits[0]);
+  $('#wb-last .wb-ref').textContent = refOf(hits[hits.length - 1]);
+  $('#wb-last').hidden = hits.length < 2;
+  measureWordBar();
+}
+// On wider screens the verse panel sits below the word bar.
+function measureWordBar() {
+  document.documentElement.style.setProperty('--wb', wordBar.hidden ? '0px' : `${wordBar.offsetHeight + 6}px`);
+}
+addEventListener('resize', measureWordBar);
+strip.addEventListener('click', (e) => {
+  if (!lit) return;
+  const r = strip.getBoundingClientRect();
+  const b = Math.min(books.length - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * books.length)));
+  for (let d = 0; d < books.length; d++) { // the nearest book that holds the word
+    for (const bb of [b - d, b + d]) {
+      if (bb >= 0 && bb < books.length && lit.counts[bb]) { closeList(); select(nextHit(lit.hits, bookStart[bb] - 1)); return; }
+    }
+  }
+});
+$('#wb-first').onclick = () => { if (lit) { closeList(); select(lit.hits[0]); } };
+$('#wb-last').onclick = () => { if (lit) { closeList(); select(lit.hits[lit.hits.length - 1]); } };
+// From the keyboard, × hands the focus to the search box; a tap leaves it alone, so a phone's keyboard stays closed.
+$('#wb-clear').onclick = (e) => { clearWord(true); $('#q').value = ''; if (e.detail === 0) $('#q').focus({ preventScroll: true }); };
+// From the keyboard (Enter or Space: a click with no pointer), List moves the focus to the first verse in it.
+$('#wb-list').onclick = (e) => {
+  if (!$('#results').hidden) { closeList(); return; }
+  showList();
+  if (e.detail === 0) $('#results .item')?.focus({ preventScroll: true });
+};
+// Share: the phone's share sheet where there is one, otherwise the link is copied.
+$('#wb-share').onclick = async () => {
+  if (!lit) return;
+  const url = location.origin + location.pathname + wordQuery(lit.word) + (selected >= 0 ? '#' + refToken(selected) : '');
+  sky.lastShare = url;
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Bible Night Sky', text: `“${lit.word}” in the Bible Night Sky`, url }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  let copied = false;
+  try { await navigator.clipboard.writeText(url); copied = true; } catch { /* no clipboard: the address bar holds the link */ }
+  const note = copied ? 'Link copied' : 'Copy the link from the address bar';
+  $('#wb-note').textContent = note; announce(note + '.');
+  clearTimeout(shareNote); shareNote = setTimeout(() => { $('#wb-note').textContent = ''; }, 2400);
+};
+let shareNote = 0;
+
+// Tap a word in the verse to light it.
+const tapHintUsed = () => { try { return localStorage.getItem('sky.tapword') === 'used'; } catch { return false; } };
+$('#taphint').textContent = `${isPhone ? 'Tap' : 'Click'} a word to light it across the Bible.`;
+function caretOffset(el, x, y) {
+  let node = null, off = 0;
+  if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (p) { node = p.offsetNode; off = p.offset; } }
+  else if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (r) { node = r.startContainer; off = r.startOffset; } }
+  if (!node || node.nodeType !== 3 || !el.contains(node)) return -1;
+  let total = 0;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) { if (t === node) return total + off; total += t.nodeValue.length; }
+  return -1;
+}
+$('#vtext').addEventListener('click', (e) => {
+  if (selected < 0 || !text) return;
+  const s = getSelection();
+  if (s && !s.isCollapsed && $('#vtext').contains(s.anchorNode)) return; // selecting text to copy, not tapping
+  const off = caretOffset($('#vtext'), e.clientX, e.clientY);
+  const w = off < 0 ? '' : wordAt(text[selected], off);
+  if (!isLightable(w)) return;
+  $('#q').value = w; closeList();
+  if (lightWord(w)) {
+    announceLit();
+    try { localStorage.setItem('sky.tapword', 'used'); } catch { /* no storage */ }
+    $('#taphint').hidden = true;
+  }
+});
+
+// The list of lit verses opens from the word bar, so the sky stays in view.
+function closeList() { $('#results').hidden = true; $('#wb-list').setAttribute('aria-expanded', 'false'); }
+function showMessage(msg) {
+  const box = $('#results'), meta = document.createElement('div');
+  meta.className = 'meta'; meta.textContent = msg;
+  box.replaceChildren(meta); box.hidden = false;
+  $('#wb-list').setAttribute('aria-expanded', 'false');
+  announce(msg);
+}
+function showList() {
+  if (!lit) return;
+  const box = $('#results'), { word, hits } = lit, meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = `“${word}” shines in ${plural(hits.length, 'verse')}${hits.length > 80 ? ' · showing the first 80' : ''}`;
+  box.replaceChildren(meta);
+  for (const i of hits.subarray(0, 80)) {
     const d = document.createElement('button'); d.type = 'button'; d.className = 'item';
     const b = document.createElement('b'); b.textContent = refOf(i);
     const sp = document.createElement('span'); sp.textContent = snippet(text[i], 110);
-    d.append(b, sp); d.onclick = () => { box.hidden = true; select(i); }; box.appendChild(d);
+    d.append(b, sp); d.onclick = () => { select(i); closeList(); }; box.appendChild(d); // select first: the verse remembers what opened it
   }
+  box.hidden = false;
+  $('#wb-list').setAttribute('aria-expanded', 'true');
   announce(meta.textContent);
-  // light the word's constellation across the sky
-  const lit = hits.slice(0, 6000), sp = new Float32Array(lit.length * 3), sc = new Float32Array(lit.length * 3), ss = new Float32Array(lit.length);
-  lit.forEach((i, j) => { sp.set([pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]], 3 * j); sc.set([1.0, 0.85, 0.55], 3 * j); ss[j] = 2.4; });
-  searchStars.geometry.dispose(); searchStars.geometry = pointsGeom(sp, sc, ss);
-  wake();
-  return { kind: 'word', hits: hits.length };
 }
-// Escape closes the search results when the search box has focus, otherwise an open verse.
+function search(q) {
+  q = q.trim();
+  if (!q) { closeList(); clearWord(); return { kind: 'none' }; }
+  const k = parseRef(q);
+  if (k >= 0) { closeList(); select(k); $('#q').blur(); return { kind: 'ref', k }; }
+  const w = normalizeWord(q);
+  if (!isLightable(w)) {
+    showMessage(/^[a-z' -]*$/.test(w) && w.replace(/[^a-z]/g, '').length < MIN_WORD ? 'Type two letters or more to light a word.' : `No verse or reference matches “${q}”.`);
+    return { kind: 'none' };
+  }
+  if (!text) {
+    // a word needs the verse text; light it the moment the text arrives
+    showMessage(textFailed ? NO_TEXT : `Searching for “${q}”… the verses are still loading.`);
+    if (!textFailed) textReady.then(() => { if (!$('#results').hidden && $('#q').value.trim() === q) search(q); }, () => showMessage(NO_TEXT));
+    return { kind: 'waiting' };
+  }
+  const n = lightWord(w, { overview: true });
+  if (!n) { clearWord(); showMessage(`No verse or reference matches “${q}”.`); return { kind: 'word', hits: 0 }; }
+  closeList(); announceLit();
+  return { kind: 'word', hits: n };
+}
+// Escape closes the list when the search box, the word bar or the list has focus, otherwise an open verse.
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
-  const box = $('#results');
-  if (!box.hidden && $('#toolbar').contains(document.activeElement)) { box.hidden = true; return; }
+  const box = $('#results'), a = document.activeElement;
+  if (!box.hidden && box.contains(a)) { closeList(); $('#wb-list').focus({ preventScroll: true }); return; }
+  if (!box.hidden && ($('#toolbar').contains(a) || wordBar.contains(a))) { closeList(); return; }
   if (!panelEl.hidden) { e.preventDefault(); clearSelection(); }
 });
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
-$('#q').addEventListener('input', () => { if (!$('#q').value) clearSearch(); });
+$('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); clearWord(); } });
 
 // ---------- read aloud ----------
 const synth = window.speechSynthesis;
@@ -513,19 +722,31 @@ function loadVoices() {
 }
 if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
 $('#voice').onchange = (e) => localStorage.setItem('sky.voice', e.target.value);
-function stopSpeaking() { synth?.cancel(); $('#speak').classList.remove('on'); $('#speak').textContent = '▶ Read aloud'; }
-$('#speak').onclick = () => {
-  if (!synth) { $('#speak').textContent = 'Read aloud is not supported here'; return; }
-  if (synth.speaking) { stopSpeaking(); return; }
-  if (selected < 0 || !text) return;
-  const b = refName(vBook[selected]);
-  const u = new SpeechSynthesisUtterance(`${text[selected]} … ${b}, chapter ${vCh[selected]}, verse ${vVs[selected]}.`);
+// While a word is lit, Read aloud walks the lit verses: it reads one, flies to the next, and reads on until Stop.
+let walking = false, continuing = false;
+function stopSpeaking() { walking = false; synth?.cancel(); $('#speak').classList.remove('on'); $('#speak').textContent = '▶ Read aloud'; }
+function speak(k) {
+  const b = refName(vBook[k]);
+  const u = new SpeechSynthesisUtterance(`${text[k]} … ${b}, chapter ${vCh[k]}, verse ${vVs[k]}.`);
   const v = voices.find((x) => x.name === $('#voice').value) || voices[0];
   if (v) { u.voice = v; u.lang = v.lang; }
   u.rate = 0.93; u.pitch = 1.0;
-  u.onend = u.onerror = () => stopSpeaking();
+  u.onend = () => {
+    const next = walking && lit && selected === k ? nextHit(lit.hits, k) : -1;
+    if (next < 0) { stopSpeaking(); return; }
+    continuing = true; select(next); continuing = false;
+    speak(next);
+  };
+  u.onerror = () => stopSpeaking();
   $('#speak').classList.add('on'); $('#speak').textContent = '■ Stop';
   synth.speak(u);
+}
+$('#speak').onclick = () => {
+  if (!synth) { $('#speak').textContent = 'Read aloud is not supported here'; return; }
+  if (synth.speaking || walking) { stopSpeaking(); return; }
+  if (selected < 0 || !text) return;
+  walking = !!lit;
+  speak(selected);
 };
 
 // ---------- loop ----------
@@ -583,17 +804,31 @@ requestAnimationFrame(frame);
 // deep link: #John+3:16
 const deepK = (() => { const q = hashQuery(location.hash); return q ? parseRef(q) : -1; })();
 if (deepK >= 0) setTimeout(() => select(deepK), 600);
+// shared word link: ?word=light (with #Psalm+119:105 when a verse was open)
+const startWord = wordParam(location.search);
+if (startWord) {
+  $('#q').value = startWord;
+  const go = () => { waitingWord = ''; if (lightWord(startWord)) announceLit(); else renderWordBar(); };
+  if (text) go();
+  else { waitingWord = startWord; renderWordBar(); textReady.then(go, () => renderWordBar()); }
+}
 
 Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
-Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly }, textLoaded: { get: () => !!text } });
+Object.defineProperties(sky, {
+  selected: { get: () => selected }, flying: { get: () => !!fly }, textLoaded: { get: () => !!text },
+  lit: { get: () => (lit ? { word: lit.word, count: lit.hits.length, hits: Array.from(lit.hits), counts: lit.counts.slice() } : null) },
+  litStars: { get: () => searchStars.geometry.attributes.position?.count || 0 },
+  speaking: { get: () => walking || !!synth?.speaking },
+});
 function settleTitle() {
   const ld = $('#loading');
   const intro = ld && ld.querySelector('.title');
   const brand = $('#brand');
   const starline = ld && ld.querySelector('.starline');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  // Opened on a verse (the Library's moon and Night sky links, or any #Book+1:1 link): no opening, so nothing covers the verse.
-  const opensVerse = deepK >= 0 || fromLibrary(location.search);
+  // Opened on a verse (the Library's moon and Night sky links, or any #Book+1:1 link) or on a shared lit word
+  // (?word=light; Michael, Dec 3, 2026: "Yes"): no opening, so nothing covers the verse or the lit sky.
+  const opensVerse = deepK >= 0 || fromLibrary(location.search) || !!startWord;
   // The full opening plays once per tab session; later visits in the same session skip it.
   const OPENING_KEY = 'sky.opening', QUICK_FADE = 400; // ms, under the 0.5 s limit
   let played = false;

@@ -33,14 +33,25 @@
     </form>
     <button id="wander" title="Fly to a well-connected verse">Wander</button>
     <button id="home" title="Back to the whole sky">Sky</button>
-    <div id="results" hidden></div>
   </div>
+  <div id="wordbar" hidden>
+    <div class="wb-head">
+      <p class="wb-title"><span id="wb-word"></span> <span id="wb-count"></span><span id="wb-note" aria-hidden="true"></span></p>
+      <button type="button" id="wb-list" aria-expanded="false" aria-controls="results">List</button>
+      <button type="button" id="wb-share">Share</button>
+      <button type="button" id="wb-clear" aria-label="Clear the lit word">×</button>
+    </div>
+    <div id="wb-strip" role="img"></div>
+    <div class="wb-ends"><button type="button" id="wb-first"><span class="wb-dim">First</span> <span class="wb-ref"></span></button><button type="button" id="wb-last"><span class="wb-dim">Last</span> <span class="wb-ref"></span></button></div>
+  </div>
+  <div id="results" hidden></div>
 </header>
 
 <aside id="panel" hidden role="dialog" aria-label="Verse" tabindex="-1">
   <button id="close" aria-label="Close">×</button>
   <blockquote id="vtext"></blockquote>
   <div id="vref"></div>
+  <p id="taphint" hidden></p>
   <div class="row">
     <button id="speak">▶ Read aloud</button>
     <button id="prev" aria-label="Previous verse">‹</button>
