@@ -34,4 +34,8 @@ check(`every link has >= ${man.minVotes} votes`, lowVotes === 0);
 check('manifest verse count matches', man.verses === text.length);
 check('sha256 bible.json matches manifest', createHash('sha256').update(bj).digest('hex') === man.sha256['bible.json']);
 check('sha256 links.bin matches manifest', createHash('sha256').update(lb).digest('hex') === man.sha256['links.bin']);
+const bk = readFileSync(new URL('books.json', dir));
+check('books.json is the same book list as bible.json', JSON.stringify(JSON.parse(bk).books) === JSON.stringify(books));
+check('books.json is small (the sky draws from it before the verse text)', bk.length < 16 * 1024, bk.length + ' bytes');
+check('sha256 books.json matches manifest', createHash('sha256').update(bk).digest('hex') === man.sha256['books.json']);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS'); process.exit(fails ? 1 : 0);

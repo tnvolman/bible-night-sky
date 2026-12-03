@@ -8,6 +8,7 @@
  "linkFormat": "little-endian uint16 triples (verseA, verseB, votes), undirected, deduped, sorted by votes desc",
  "sha256": {
   "bible.json": "0ae1d020f655145c7ec175350ae0729e7bdc819526f6097e45ea2d30f3a98349",
+  "books.json": "908e8c9eba802a56e66165f98aee0955ceaab41ce12f2e2a698c44a77b1a08d0",
   "links.bin": "65423c66497f7c125cf8152f5d4e84ea4a6465960123e236d3d9d13bfce7ead9"
  },
  "sources": {

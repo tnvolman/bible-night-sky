@@ -8,12 +8,17 @@ const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
 const isPhone = matchMedia('(max-width: 640px)').matches || /iPhone|Android/i.test(navigator.userAgent);
 
 // ---------- data ----------
-const [bible, linkBuf] = await Promise.all([
-  fetch('data/bible.json').then((r) => r.json()),
+// The sky needs only the book list and the links, so it draws first. The verse text (data/bible.json,
+// the big file) starts loading right after and fills in when it arrives; until then a verse says "Loading verse…".
+const [{ books }, linkBuf] = await Promise.all([
+  fetch('data/books.json').then((r) => r.json()),
   fetch('data/links.bin').then((r) => r.arrayBuffer()),
 ]);
-const { books, text } = bible;
-const N = text.length;
+let text = null, textFailed = false;
+const textReady = fetch('data/bible.json')
+  .then((r) => { if (!r.ok) throw new Error(`data/bible.json: HTTP ${r.status}`); return r.json(); })
+  .then((b) => { text = b.text; return text; });
+const N = books.reduce((s, b) => s + b.chapters.reduce((a, n) => a + n, 0), 0);
 const NT = 39; // Matthew
 const vBook = new Uint8Array(N), vCh = new Uint16Array(N), vVs = new Uint16Array(N);
 const bookStart = [], chStart = [];
@@ -230,6 +235,11 @@ function underZone(l, x, y, zones) {
 measureWords();
 
 // ---------- interaction ----------
+// The sky redraws every frame only while something moves; wake() asks for full-rate frames for a moment
+// after a change that is not itself motion (a verse lit up, a search, the panel offset, a resize).
+let wakeUntil = 0;
+function wake(ms = 150) { wakeUntil = Math.max(wakeUntil, performance.now() + ms); }
+controls.addEventListener('change', () => wake(100)); // a wheel or pinch zoom moves the camera inside its own event
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -240,21 +250,35 @@ function setOffset(on) {
   offsetOn = on;
   if (on && innerWidth <= 640) camera.setViewOffset(innerWidth, innerHeight, 0, innerHeight * 0.2, innerWidth, innerHeight);
   else camera.clearViewOffset();
+  wake();
 }
-addEventListener('resize', () => { resize(); setOffset(offsetOn); measureWords(); }); resize();
+addEventListener('resize', () => { resize(); setOffset(offsetOn); measureWords(); wake(); }); resize();
 
+// With reduced motion on, the camera jumps and the sky fades in over 0.18 s instead of swinging there.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function jumpTo(toT, toC) {
+  fly = null; controls.enabled = true;
+  controls.target.copy(toT); camera.position.copy(toC); controls.update();
+  for (const el of [canvas, labelsEl]) el.animate?.([{ opacity: 0.4 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  wake(300);
+}
 let fly = null;
 function flyTo(target, dist = 34) {
   const dir = camera.position.clone().sub(controls.target);
   if (dir.lengthSq() < 1e-6) dir.set(0, 0.6, 1);
   dir.normalize();
   if (dir.y < 0.25) { dir.y = 0.35; dir.normalize(); }
-  fly = { t0: performance.now(), fromT: controls.target.clone(), toT: target.clone(), fromC: camera.position.clone(), toC: target.clone().add(dir.multiplyScalar(dist)) };
+  const toC = target.clone().add(dir.multiplyScalar(dist));
+  if (reducedMotion.matches) { jumpTo(target, toC); return; }
+  fly = { t0: performance.now(), fromT: controls.target.clone(), toT: target.clone(), fromC: camera.position.clone(), toC };
   fly.lift = Math.min(260, fly.fromT.distanceTo(fly.toT) * 0.35);
   fly.dur = 900 + Math.min(1500, fly.fromT.distanceTo(fly.toT) * 3);
   controls.enabled = false;
 }
-function flyHome() { fly = { t0: performance.now(), fromT: controls.target.clone(), toT: HOME_T.clone(), fromC: camera.position.clone(), toC: HOME_C.clone(), lift: 0, dur: 1600 }; controls.enabled = false; }
+function flyHome() {
+  if (reducedMotion.matches) { jumpTo(HOME_T, HOME_C); return; }
+  fly = { t0: performance.now(), fromT: controls.target.clone(), toT: HOME_T.clone(), fromC: camera.position.clone(), toC: HOME_C.clone(), lift: 0, dur: 1600 }; controls.enabled = false;
+}
 
 let selected = -1;
 function select(k, travel = true) {
@@ -295,32 +319,72 @@ function select(k, travel = true) {
   if (travel) flyTo(a);
   history.replaceState(null, '', '#' + encodeURIComponent(refOf(k)).replace(/%20/g, '+'));
   dispatchEvent(new Event('sky:verse'));
+  wake();
 }
+// Focus: opening a verse moves focus to the panel and announces it; closing hands focus back to what opened it.
+const announcer = $('#announce');
+let opener = null;
+const shown = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
+function announce(msg) { announcer.textContent = ''; setTimeout(() => { announcer.textContent = msg; }, 60); }
 function clearSelection() {
-  selected = -1; lineGain.value = 1; $('#panel').hidden = true; setOffset(false); stopSpeaking();
+  const hadFocus = panelEl.contains(document.activeElement);
+  selected = -1; lineGain.value = 1; panelEl.hidden = true; setOffset(false); stopSpeaking();
   pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
   litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
   history.replaceState(null, '', location.pathname);
   dispatchEvent(new Event('sky:verse'));
+  wake();
+  if (hadFocus || document.activeElement === document.body) {
+    // a search result that opened it is gone with the results, so the search box takes the focus instead
+    const back = shown(opener) ? opener : opener && $('#results').contains(opener) ? $('#q') : null;
+    if (back) back.focus({ preventScroll: true });
+  }
+  opener = null;
 }
 
 function snippet(s, n = 90) { return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s; }
-function showPanel(k) {
-  stopSpeaking();
-  $('#panel').hidden = false;
-  $('#vtext').textContent = text[k];
+const NO_TEXT = 'The verse text did not load. Check the connection and reload the page.';
+const verseLine = (k) => (text ? text[k] : textFailed ? NO_TEXT : 'Loading verse…');
+function fillPanel(k) {
+  const vt = $('#vtext');
+  vt.textContent = verseLine(k);
+  vt.classList.toggle('loading', !text);
+  $('#speak').disabled = !text;
   $('#vref').textContent = '— ' + refOf(k);
   const nb = neighbors(k);
   $('#linkhead').textContent = nb.length ? `Connected verses · ${nb.length}` : 'No strongly-voted cross-references';
   const ul = $('#links'); ul.replaceChildren();
   for (const j of nb) {
-    const li = document.createElement('li');
-    const b = document.createElement('b'); b.textContent = refOf(j);
-    const sp = document.createElement('span'); sp.textContent = snippet(text[j]);
-    li.append(b, sp); li.onclick = () => select(j); ul.appendChild(li);
+    const li = document.createElement('li'), btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'link';
+    const b = document.createElement('b'); b.textContent = refOf(j); btn.append(b);
+    if (text) { const sp = document.createElement('span'); sp.textContent = snippet(text[j]); btn.append(sp); }
+    btn.onclick = () => select(j);
+    li.append(btn); ul.appendChild(li);
   }
-  $('#panel').scrollTop = 0;
 }
+function showPanel(k) {
+  stopSpeaking();
+  if (panelEl.hidden) { const a = document.activeElement; opener = a && a !== document.body && !panelEl.contains(a) ? a : null; }
+  panelEl.hidden = false;
+  fillPanel(k);
+  panelEl.scrollTop = 0;
+  // keep the focus on a panel control that is still there (‹ ›); otherwise move it to the verse
+  if (!panelEl.contains(document.activeElement)) panelEl.focus({ preventScroll: true });
+  announce(`${refOf(k)}. ${verseLine(k)}`);
+}
+// The verse text arrived: fill in an open verse without moving the reader's place.
+textReady.then(() => {
+  if (selected < 0) return;
+  const links = () => [...$('#links').querySelectorAll('.link')];
+  const i = links().indexOf(document.activeElement);
+  fillPanel(selected);
+  if (i >= 0) links()[i]?.focus({ preventScroll: true });
+  announce(`${refOf(selected)}. ${text[selected]}`);
+}, (e) => {
+  textFailed = true; sky.errors.push(String(e));
+  if (selected >= 0) fillPanel(selected);
+});
 $('#close').onclick = clearSelection;
 $('#prev').onclick = () => selected > 0 && select(selected - 1);
 $('#next').onclick = () => selected >= 0 && selected < N - 1 && select(selected + 1);
@@ -377,29 +441,45 @@ function parseRef(q) {
   return chStart[b][c - 1] + v - 1;
 }
 sky.parseRef = parseRef;
-function clearSearch() { $('#results').hidden = true; searchStars.geometry.dispose(); searchStars.geometry = new THREE.BufferGeometry(); }
+function clearSearch() { $('#results').hidden = true; searchStars.geometry.dispose(); searchStars.geometry = new THREE.BufferGeometry(); wake(); }
 function search(q) {
   q = q.trim(); if (!q) { clearSearch(); return { kind: 'none' }; }
   const k = parseRef(q);
   if (k >= 0) { clearSearch(); select(k); $('#q').blur(); return { kind: 'ref', k }; }
-  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`\\b${esc}\\b`, 'i');
-  const hits = []; for (let i = 0; i < N; i++) if (re.test(text[i])) hits.push(i);
   const box = $('#results'); box.replaceChildren(); box.hidden = false;
   const meta = document.createElement('div'); meta.className = 'meta';
-  meta.textContent = hits.length ? `“${q}” shines in ${hits.length.toLocaleString()} verse${hits.length > 1 ? 's' : ''}${hits.length > 80 ? ' · showing the first 80' : ''}` : `No verse or reference matches “${q}”.`;
   box.appendChild(meta);
+  if (!text) {
+    // a word search needs the verse text; run it the moment the text arrives
+    meta.textContent = textFailed ? NO_TEXT : `Searching for “${q}”… the verses are still loading.`;
+    if (!textFailed) textReady.then(() => { if (!box.hidden && $('#q').value.trim() === q) search(q); }, () => { meta.textContent = NO_TEXT; });
+    announce(meta.textContent);
+    return { kind: 'waiting' };
+  }
+  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), re = new RegExp(`\\b${esc}\\b`, 'i');
+  const hits = []; for (let i = 0; i < N; i++) if (re.test(text[i])) hits.push(i);
+  meta.textContent = hits.length ? `“${q}” shines in ${hits.length.toLocaleString()} verse${hits.length > 1 ? 's' : ''}${hits.length > 80 ? ' · showing the first 80' : ''}` : `No verse or reference matches “${q}”.`;
   for (const i of hits.slice(0, 80)) {
-    const d = document.createElement('div'); d.className = 'item';
+    const d = document.createElement('button'); d.type = 'button'; d.className = 'item';
     const b = document.createElement('b'); b.textContent = refOf(i);
     const sp = document.createElement('span'); sp.textContent = snippet(text[i], 110);
     d.append(b, sp); d.onclick = () => { box.hidden = true; select(i); }; box.appendChild(d);
   }
+  announce(meta.textContent);
   // light the word's constellation across the sky
   const lit = hits.slice(0, 6000), sp = new Float32Array(lit.length * 3), sc = new Float32Array(lit.length * 3), ss = new Float32Array(lit.length);
   lit.forEach((i, j) => { sp.set([pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]], 3 * j); sc.set([1.0, 0.85, 0.55], 3 * j); ss[j] = 2.4; });
   searchStars.geometry.dispose(); searchStars.geometry = pointsGeom(sp, sc, ss);
+  wake();
   return { kind: 'word', hits: hits.length };
 }
+// Escape closes the search results when the search box has focus, otherwise an open verse.
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+  const box = $('#results');
+  if (!box.hidden && $('#toolbar').contains(document.activeElement)) { box.hidden = true; return; }
+  if (!panelEl.hidden) { e.preventDefault(); clearSelection(); }
+});
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
 $('#q').addEventListener('input', () => { if (!$('#q').value) clearSearch(); });
 
@@ -437,7 +517,7 @@ function stopSpeaking() { synth?.cancel(); $('#speak').classList.remove('on'); $
 $('#speak').onclick = () => {
   if (!synth) { $('#speak').textContent = 'Read aloud is not supported here'; return; }
   if (synth.speaking) { stopSpeaking(); return; }
-  if (selected < 0) return;
+  if (selected < 0 || !text) return;
   const b = refName(vBook[selected]);
   const u = new SpeechSynthesisUtterance(`${text[selected]} … ${b}, chapter ${vCh[selected]}, verse ${vVs[selected]}.`);
   const v = voices.find((x) => x.name === $('#voice').value) || voices[0];
@@ -449,21 +529,36 @@ $('#speak').onclick = () => {
 };
 
 // ---------- loop ----------
+// Every frame is drawn while something moves (a drag or zoom easing out, a camera flight, the opening and
+// its shooting stars, labels fading, a moment after wake()). When nothing moves, only the twinkle runs,
+// drawn 25 times a second.
+const IDLE_FRAME = 40; // ms between idle frames: 25 fps
+let nextIdleFrame = 0, labelsEasing = false;
+sky.frames = 0; // frames drawn, for the tests
 const tmp = new THREE.Vector3();
 function frame(now) {
-  uniforms.uTime.value = now / 1000;
+  requestAnimationFrame(frame);
+  let moving = !!fly;
   if (fly) {
     const t = Math.min(1, (now - fly.t0) / fly.dur), e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
     controls.target.lerpVectors(fly.fromT, fly.toT, e);
     camera.position.lerpVectors(fly.fromC, fly.toC, e); camera.position.y += Math.sin(Math.PI * e) * fly.lift;
     camera.lookAt(controls.target);
     if (t >= 1) { fly = null; controls.enabled = true; }
-  } else controls.update();
+  } else if (controls.update()) moving = true;
+  if (sky.afterFrame.length || labelsEasing || now < wakeUntil) moving = true;
+  if (!moving) {
+    if (now < nextIdleFrame) return;
+    nextIdleFrame = now - nextIdleFrame > IDLE_FRAME ? now + IDLE_FRAME : nextIdleFrame + IDLE_FRAME;
+  } else nextIdleFrame = now + IDLE_FRAME;
+  sky.frames++;
+  uniforms.uTime.value = now / 1000;
   // labels
   const camDist = camera.position.distanceTo(controls.target), w = innerWidth, h = innerHeight;
   const zones = labelZones();
   if (zones.length && !labelsSized) { for (const l of labels) { l.w = l.el.offsetWidth; l.h = l.el.offsetHeight; } labelsSized = true; }
   const ease = lastFrame ? 1 - Math.exp(-(now - lastFrame) / 120) : 1; lastFrame = now;
+  let easing = false;
   for (const l of labels) {
     tmp.copy(l.c).project(camera);
     const d = camera.position.distanceTo(l.c);
@@ -473,14 +568,15 @@ function frame(now) {
     const x = (tmp.x * 0.5 + 0.5) * w, y = (1 - (tmp.y * 0.5 + 0.5)) * h;
     const want = zones.length && op >= 0.02 && underZone(l, x, y, zones) ? 0 : 1;
     l.k = l.k === undefined ? want : l.k + (want - l.k) * ease;
+    if (Math.abs(want - l.k) > 0.01) easing = true;
     op *= l.k;
     if (op < 0.02) { l.el.style.opacity = 0; continue; }
     l.el.style.opacity = op.toFixed(2);
     l.el.style.transform = `translate(${x}px, ${y}px) translate(-50%,-50%)`;
   }
+  labelsEasing = easing;
   renderer.render(scene, camera);
   for (let i = 0; i < sky.afterFrame.length; i++) sky.afterFrame[i](now);
-  requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
@@ -489,7 +585,7 @@ const deepK = (() => { const q = hashQuery(location.hash); return q ? parseRef(q
 if (deepK >= 0) setTimeout(() => select(deepK), 600);
 
 Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
-Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly } });
+Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly }, textLoaded: { get: () => !!text } });
 function settleTitle() {
   const ld = $('#loading');
   const intro = ld && ld.querySelector('.title');

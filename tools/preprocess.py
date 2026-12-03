@@ -2,7 +2,8 @@
 """Build compact data for Bible Night Sky.
 Inputs: kjv.json (scrollmapper/bible_databases, KJV 1769, public domain)
         cross_references.txt (OpenBible.info, CC-BY, derived from Treasury of Scripture Knowledge)
-Outputs: ../data/bible.json, ../data/links.bin, ../data/manifest.json
+Outputs: ../data/bible.json, ../data/books.json, ../data/links.bin, ../data/manifest.json
+books.json is the book list alone (names and verses per chapter), so the sky can draw before the verse text arrives.
 """
 import json, struct, collections, hashlib, os
 MIN_VOTES = 10
@@ -43,10 +44,12 @@ os.makedirs(OUT, exist_ok=True)
 open(os.path.join(OUT, 'links.bin'), 'wb').write(buf)
 bj = json.dumps({'books': books, 'text': text}, ensure_ascii=False, separators=(',', ':')).encode()
 open(os.path.join(OUT, 'bible.json'), 'wb').write(bj)
+bk = json.dumps({'books': books}, ensure_ascii=False, separators=(',', ':')).encode()
+open(os.path.join(OUT, 'books.json'), 'wb').write(bk)
 man = {'verses': len(text), 'books': len(books), 'links': len(links), 'minVotes': MIN_VOTES,
  'xrefRowsInSource': total_rows, 'xrefRowsUnresolved': unresolved,
  'linkFormat': 'little-endian uint16 triples (verseA, verseB, votes), undirected, deduped, sorted by votes desc',
- 'sha256': {'bible.json': hashlib.sha256(bj).hexdigest(), 'links.bin': hashlib.sha256(buf).hexdigest()},
+ 'sha256': {'bible.json': hashlib.sha256(bj).hexdigest(), 'books.json': hashlib.sha256(bk).hexdigest(), 'links.bin': hashlib.sha256(buf).hexdigest()},
  'sources': {'text': {'name': 'King James Bible (1769)', 'from': 'github.com/scrollmapper/bible_databases (formats/json/KJV.json)', 'license': 'Public domain'},
    'crossrefs': {'name': 'OpenBible.info Cross References', 'from': 'https://a.openbible.info/data/cross-references.zip', 'derivedFrom': 'Treasury of Scripture Knowledge', 'license': 'CC BY (Creative Commons Attribution)'}}}
 json.dump(man, open(os.path.join(OUT, 'manifest.json'), 'w'), indent=1)

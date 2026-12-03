@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#02030a">
 <meta name="author" content="Michael McClanahan (@tnvolman)">
 <title>Bible Night Sky</title>
@@ -16,7 +16,7 @@
 </script>
 </head>
 <body>
-<canvas id="sky"></canvas>
+<canvas id="sky" role="img" aria-label="Night sky of Bible verses. Each star is a verse; each line is a cross-reference."></canvas>
 <div id="depart" aria-hidden="true"></div>
 <div id="labels"></div>
 <div id="loading"><div class="title">Bible Night Sky</div><div class="starline"><span>Every star is a verse.</span> <span>Every line is a cross-reference.</span></div><div id="loadmsg">Gathering the stars…</div></div>
@@ -37,7 +37,7 @@
   </div>
 </header>
 
-<aside id="panel" hidden>
+<aside id="panel" hidden role="dialog" aria-label="Verse" tabindex="-1">
   <button id="close" aria-label="Close">×</button>
   <blockquote id="vtext"></blockquote>
   <div id="vref"></div>
@@ -57,6 +57,7 @@
 </aside>
 
 <div id="help">Drag to turn · pinch to zoom · tap a star</div>
+<div id="announce" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 <footer id="credit">
   <div class="credit-line"><span class="credit-scripture">Scripture from the King James Bible (1769). Public domain.</span><span class="credit-lib"><span class="credit-sep" aria-hidden="true">·</span><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Living Library</a></span></div>
   <div class="credit-sub"><span class="credit-xref">Cross-references adapted from <a href="https://openbible.info/" target="_blank" rel="noopener">OpenBible.info</a><span class="credit-sep" aria-hidden="true">·</span><a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></span><span class="credit-by"><span class="credit-sep" aria-hidden="true">·</span>Made by Michael McClanahan (@tnvolman)</span></div>

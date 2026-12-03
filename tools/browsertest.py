@@ -104,6 +104,112 @@ def round1_phone(b, name, w, h, inset_top, inset_bottom):
     check(f'{name}: no console errors (from the Library)', not errors, errors[:3])
     ctx.close()
 
+# Holds data/bible.json back so the test can act while only the sky has loaded.
+SLOW_TEXT = """(() => { const f = window.fetch; window.fetch = (u, ...a) => String(u).includes('bible.json')
+  ? new Promise((r) => setTimeout(r, 8000)).then(() => f(u, ...a)) : f(u, ...a); })()"""
+# A stepped clock for requestAnimationFrame, setTimeout and performance.now (60 steps a second), so frames drawn
+# per second show what the app asks for, not how fast this machine's software GPU is.
+STEPPED_CLOCK = """(() => { const realST = window.setTimeout.bind(window), realCT = window.clearTimeout.bind(window);
+  let now = performance.now(), raf = [], timers = [], seq = 1;
+  performance.now = () => now;
+  window.requestAnimationFrame = (cb) => { raf.push(cb); return raf.length; };
+  window.setTimeout = (cb, ms = 0, ...a) => { if (typeof cb !== 'function') return realST(cb, ms, ...a); timers.push({ id: seq, at: now + (+ms || 0), cb, a }); return 1e6 + seq++; };
+  window.clearTimeout = (id) => { if (id > 1e6) timers = timers.filter((t) => t.id !== id - 1e6); else realCT(id); };
+  window.__step = (n) => { for (let i = 0; i < n; i++) { now += 1000 / 60;
+    for (;;) { timers.sort((x, y) => x.at - y.at); if (!timers.length || timers[0].at > now) break; const t = timers.shift(); t.cb(...t.a); }
+    const q = raf; raf = []; for (const cb of q) cb(now); } }; })()"""
+
+def round2(b):
+    """Dec 2, 2026 review, round 2: sky before the verse text, keyboard and screen readers, reduced motion, idle redraw."""
+    def new_page(**opts):
+        ctx = b.new_context(**opts)
+        page = ctx.new_page(); errors = []
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        return ctx, page, errors
+    phone = dict(viewport={'width': 393, 'height': 852}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)
+    # 3. the sky draws before the verse text; a verse opened early says "Loading verse…", then fills in
+    ctx, page, errors = new_page(**phone)
+    page.add_init_script(SLOW_TEXT)
+    page.goto('http://127.0.0.1:8765/index.html?from=library')
+    page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
+    check('sky draws before the verse text arrives', page.evaluate('window.__sky.textLoaded') is False)
+    k = page.evaluate("window.__sky.parseRef('Psalm 8:3')"); page.evaluate(f'window.__sky.select({k})')
+    early = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#vref').textContent, document.querySelector('#speak').disabled, document.querySelectorAll('#links .link').length]")
+    check('verse opened early says "Loading verse…"', early[0] == 'Loading verse…' and early[1] == '— Psalm 8:3' and early[2] is True and early[3] > 0, early)
+    page.fill('#q', 'heavens'); page.press('#q', 'Enter')
+    waiting = page.inner_text('#results .meta')
+    check('word search waits for the verse text', 'still loading' in waiting, waiting)
+    page.wait_for_function('window.__sky.textLoaded', timeout=60000); page.wait_for_timeout(300)
+    filled = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#speak').disabled, document.querySelector('#links .link span') !== null]")
+    check('verse fills in when the text arrives', filled[0].startswith('When I consider thy heavens') and filled[1] is False and filled[2], filled[0][:40])
+    meta = page.inner_text('#results .meta')
+    check('the waiting word search runs when the text arrives', 'shines in' in meta, meta)
+    check('no console errors (verse text loading late)', not errors, errors[:3])
+    ctx.close()
+    # 7. keyboard and screen readers
+    ctx, page, errors = new_page(viewport={'width': 1280, 'height': 800})
+    page.goto('http://127.0.0.1:8765/index.html')
+    page.wait_for_function("window.__sky && window.__sky.ready && window.__sky.textLoaded", timeout=60000)
+    page.keyboard.press('Escape'); page.wait_for_function("document.body.dataset.titleFlight === 'done'", timeout=10000)
+    check('sky canvas has a label', page.get_attribute('#sky', 'role') == 'img' and page.get_attribute('#sky', 'aria-label') == 'Night sky of Bible verses. Each star is a verse; each line is a cross-reference.')
+    check('page zoom is no longer blocked', 'user-scalable' not in page.get_attribute('meta[name=viewport]', 'content'))
+    page.focus('#q'); page.keyboard.type('John 3:16'); page.keyboard.press('Enter'); page.wait_for_timeout(300)
+    check('opening a verse moves focus to the panel', page.evaluate("document.activeElement.id") == 'panel' and page.get_attribute('#panel', 'role') == 'dialog')
+    page.wait_for_timeout(200)
+    check('opening a verse is announced', page.inner_text('#announce').startswith('John 3:16. For God so loved the world'), page.inner_text('#announce')[:40])
+    for _ in range(10):
+        if page.evaluate("document.activeElement.classList.contains('link')"): break
+        page.keyboard.press('Tab')
+    check('Tab reaches the connected verses', page.evaluate("document.activeElement.tagName === 'BUTTON' && document.activeElement.classList.contains('link')"))
+    before = page.evaluate('window.__sky.selected'); page.keyboard.press('Enter'); page.wait_for_timeout(300)
+    check('Enter on a connected verse opens it', page.evaluate('window.__sky.selected') not in (before, -1))
+    page.keyboard.press('Escape'); page.wait_for_timeout(200)
+    check('Escape closes the verse and focus goes back to the search box', page.evaluate("document.querySelector('#panel').hidden && document.activeElement.id === 'q'"))
+    page.fill('#q', 'light'); page.press('#q', 'Enter'); page.wait_for_timeout(300)
+    check('search results are buttons', page.evaluate("[...document.querySelectorAll('#results .item')].every(e => e.tagName === 'BUTTON')"))
+    for _ in range(8):
+        if page.evaluate("document.activeElement.classList.contains('item')"): break
+        page.keyboard.press('Tab')
+    page.keyboard.press('Enter'); page.wait_for_timeout(300)
+    check('Enter on a search result opens it', page.evaluate("window.__sky.selected >= 0 && document.querySelector('#results').hidden"))
+    check('no console errors (keyboard)', not errors, errors[:3])
+    ctx.close()
+    # 10. reduced motion: no camera swings
+    ctx, page, errors = new_page(reduced_motion='reduce', **phone)
+    page.add_init_script("(() => { window.__fades = []; const a = Element.prototype.animate; Element.prototype.animate = function (k, o) { window.__fades.push([this.id, o && o.duration]); return a.call(this, k, o); }; })()")
+    page.goto('http://127.0.0.1:8765/index.html')
+    page.wait_for_function("window.__sky && window.__sky.ready && window.__sky.textLoaded && document.body.dataset.titleFlight === 'done'", timeout=60000)
+    home = page.evaluate('window.__sky.project(0)')
+    for label, act in [('Wander', lambda: page.click('#wander')), ('Sky', lambda: page.click('#home'))]:
+        act()
+        flying = page.evaluate('window.__sky.flying')
+        fades = page.evaluate('window.__fades.splice(0)')
+        check(f'reduced motion: {label} jumps and fades in 0.2 s or less', flying is False and len(fades) > 0 and all(d <= 200 for _, d in fades), fades)
+    back = page.evaluate('window.__sky.project(0)')
+    check('reduced motion: Sky lands exactly on the whole sky', abs(back['x'] - home['x']) < 0.5 and abs(back['y'] - home['y']) < 0.5)
+    check('no console errors (reduced motion)', not errors, errors[:3])
+    ctx.close()
+    # 11. idle redraw: frames drawn per second, idle vs moving
+    ctx, page, errors = new_page(**phone)
+    page.add_init_script(STEPPED_CLOCK)
+    page.goto('http://127.0.0.1:8765/index.html?from=library')
+    for _ in range(600):
+        if page.evaluate('!!(window.__sky && window.__sky.ready && window.__sky.textLoaded)'): break
+        time.sleep(0.1)
+    page.evaluate('window.__step(90)')
+    def fps(frames):
+        f0 = page.evaluate('window.__sky.frames')
+        for _ in range(frames): page.evaluate('window.__step(1)')
+        return round((page.evaluate('window.__sky.frames') - f0) * 60 / frames, 1)
+    idle = fps(120)
+    check('idle: the twinkle draws 20 to 30 frames a second', 20 <= idle <= 30, idle)
+    page.evaluate("window.__sky.select(25000)")
+    moving = fps(30)
+    check('moving: every frame is drawn', moving >= 58, moving)
+    check('no console errors (idle redraw)', not errors, errors[:3])
+    ctx.close()
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
@@ -198,6 +304,8 @@ try:
         # round 1 review fixes at iPhone SE and iPhone 15 Pro (59 px top / 34 px bottom safe area)
         round1_phone(b, 'iPhone SE', 375, 667, 0, 0)
         round1_phone(b, 'iPhone 15 Pro', 393, 852, 59, 34)
+        # round 2 review fixes
+        round2(b)
         b.close()
 finally:
     srv.terminate()
