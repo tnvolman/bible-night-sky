@@ -1,7 +1,7 @@
 // Bible Night Sky — © 2026 Michael McClanahan (@tnvolman)
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { hashQuery } from './door.js';
+import { fromLibrary, hashQuery } from './door.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -209,6 +209,26 @@ const labels = books.map((b, bi) => {
   return { el, c, n: e - s };
 });
 
+// Book labels step out from under on-screen words: the opening title with its star line, the help line and the credits.
+const helpEl = $('#help'), panelEl = $('#panel'), creditEl = $('#credit');
+let titleZone = null, helpZone = null, creditZone = null, labelsSized = false, lastFrame = 0;
+const padRect = (r, p) => ({ left: r.left - p, top: r.top - p, right: r.right + p, bottom: r.bottom + p });
+const wordsBox = (el, p) => { const r = document.createRange(); r.selectNodeContents(el); const b = r.getBoundingClientRect(); return b.width > 0 ? padRect(b, p) : null; };
+function measureWords() { helpZone = wordsBox(helpEl, 6); creditZone = wordsBox(creditEl, 4); }
+function labelZones() {
+  const z = [];
+  if (titleZone) z.push(titleZone);
+  if (helpZone && helpEl.style.opacity !== '0' && panelEl.hidden) z.push(helpZone);
+  if (creditZone) z.push(creditZone);
+  return z;
+}
+function underZone(l, x, y, zones) {
+  const hw = l.w / 2, hh = l.h / 2;
+  for (const z of zones) if (x + hw > z.left && x - hw < z.right && y + hh > z.top && y - hh < z.bottom) return true;
+  return false;
+}
+measureWords();
+
 // ---------- interaction ----------
 function resize() {
   const w = innerWidth, h = innerHeight;
@@ -221,7 +241,7 @@ function setOffset(on) {
   if (on && innerWidth <= 640) camera.setViewOffset(innerWidth, innerHeight, 0, innerHeight * 0.2, innerWidth, innerHeight);
   else camera.clearViewOffset();
 }
-addEventListener('resize', () => { resize(); setOffset(offsetOn); }); resize();
+addEventListener('resize', () => { resize(); setOffset(offsetOn); measureWords(); }); resize();
 
 let fly = null;
 function flyTo(target, dist = 34) {
@@ -441,15 +461,22 @@ function frame(now) {
   } else controls.update();
   // labels
   const camDist = camera.position.distanceTo(controls.target), w = innerWidth, h = innerHeight;
+  const zones = labelZones();
+  if (zones.length && !labelsSized) { for (const l of labels) { l.w = l.el.offsetWidth; l.h = l.el.offsetHeight; } labelsSized = true; }
+  const ease = lastFrame ? 1 - Math.exp(-(now - lastFrame) / 120) : 1; lastFrame = now;
   for (const l of labels) {
     tmp.copy(l.c).project(camera);
     const d = camera.position.distanceTo(l.c);
     const big = Math.sqrt(l.n) * 9; // bigger books stay labelled from farther away
     let op = tmp.z < 1 ? Math.max(0, Math.min(1, (big * 1.5 + 220 - d) / 140)) : 0;
     if (camDist < 25) op *= 0.35;
+    const x = (tmp.x * 0.5 + 0.5) * w, y = (1 - (tmp.y * 0.5 + 0.5)) * h;
+    const want = zones.length && op >= 0.02 && underZone(l, x, y, zones) ? 0 : 1;
+    l.k = l.k === undefined ? want : l.k + (want - l.k) * ease;
+    op *= l.k;
     if (op < 0.02) { l.el.style.opacity = 0; continue; }
     l.el.style.opacity = op.toFixed(2);
-    l.el.style.transform = `translate(${(tmp.x * 0.5 + 0.5) * w}px, ${(1 - (tmp.y * 0.5 + 0.5)) * h}px) translate(-50%,-50%)`;
+    l.el.style.transform = `translate(${x}px, ${y}px) translate(-50%,-50%)`;
   }
   renderer.render(scene, camera);
   for (let i = 0; i < sky.afterFrame.length; i++) sky.afterFrame[i](now);
@@ -458,7 +485,8 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // deep link: #John+3:16
-{ const q = hashQuery(location.hash); const k = q ? parseRef(q) : -1; if (k >= 0) setTimeout(() => select(k), 600); }
+const deepK = (() => { const q = hashQuery(location.hash); return q ? parseRef(q) : -1; })();
+if (deepK >= 0) setTimeout(() => select(deepK), 600);
 
 Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
 Object.defineProperties(sky, { selected: { get: () => selected }, flying: { get: () => !!fly } });
@@ -466,22 +494,40 @@ function settleTitle() {
   const ld = $('#loading');
   const intro = ld && ld.querySelector('.title');
   const brand = $('#brand');
+  const starline = ld && ld.querySelector('.starline');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Opened on a verse (the Library's moon and Night sky links, or any #Book+1:1 link): no opening, so nothing covers the verse.
+  const opensVerse = deepK >= 0 || fromLibrary(location.search);
+  // The full opening plays once per tab session; later visits in the same session skip it.
+  const OPENING_KEY = 'sky.opening', QUICK_FADE = 400; // ms, under the 0.5 s limit
+  let played = false;
+  try { played = sessionStorage.getItem(OPENING_KEY) === 'played'; } catch { /* no storage: play it */ }
   let holdTimer = 0, flightTimer = 0, skipped = false, finishFlight = null;
+
+  // The words of the title and its star line, so book labels can step out from under them.
+  const textBox = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect(); };
+  const measureTitle = () => {
+    if (!intro) return;
+    const a = textBox(intro), b = starline ? textBox(starline) : a;
+    titleZone = padRect({ left: Math.min(a.left, b.left), top: a.top, right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) }, 8);
+  };
+  window.addEventListener('resize', () => { if (titleZone) measureTitle(); });
 
   const fadeInBrand = (removeDelay) => {
     brand?.classList.add('settled');
     document.body.dataset.titleFlight = 'done';
     if (!ld) return;
     const ms = Math.max(120, removeDelay);
+    if (!titleZone) measureTitle();
     ld.style.transition = `opacity ${ms}ms ease`;
     ld.style.opacity = 0;
     ld.style.pointerEvents = 'none';
-    setTimeout(() => ld.remove(), ms);
+    setTimeout(() => { ld.remove(); titleZone = null; }, ms);
   };
 
   const detachSkip = () => {
     window.removeEventListener('pointerdown', onSkip, true);
+    window.removeEventListener('click', onSkip, true);
     window.removeEventListener('keydown', onSkip, true);
   };
 
@@ -504,9 +550,7 @@ function settleTitle() {
       if (e.key !== 'Escape' && e.key !== 'Enter' && e.key !== ' ') return;
       if (e.key !== 'Escape' && (tag === 'BUTTON' || tag === 'A')) return;
       e.preventDefault();
-    } else if (e.type === 'pointerdown') {
-      if (e.target.closest('#toolbar, #panel, a, button, input, select, textarea, #credit')) return;
-    } else return;
+    } else if (e.type !== 'pointerdown' && e.type !== 'click') return; // any tap or click skips the opening
     skipToSettled();
   };
 
@@ -515,8 +559,11 @@ function settleTitle() {
     fadeInBrand(reduced ? 280 : 1300);
     return;
   }
+  if (opensVerse || played) { fadeInBrand(QUICK_FADE); return; }
+  try { sessionStorage.setItem(OPENING_KEY, 'played'); } catch { /* no storage */ }
 
   // Hold the title over the revealed sky, then condense and travel into the header.
+  // The slow pace is on purpose (Michael, Dec 2, 2026): "Do NOT shorten the 3.4 s pause."
   const HOLD = 3400, CONDENSE = 800, LAUNCH_AT = 600, STAGGER = 140, FLIGHT = 3000, SETTLE = 560;
   const textNode = intro.firstChild;
   if (!textNode || textNode.nodeType !== 3) { fadeInBrand(1300); return; }
@@ -571,6 +618,9 @@ function settleTitle() {
     intro.style.visibility = 'hidden';
     ld.setAttribute('aria-hidden', 'true');
     ld.style.opacity = 0;
+    // The star line fades with the title as it condenses; the labels come back after.
+    if (starline) { starline.style.transition = `opacity ${CONDENSE}ms ease`; starline.style.opacity = 0; }
+    setTimeout(() => { titleZone = null; }, CONDENSE);
 
     const destOf = () => {
       const r = brandBox();
@@ -660,6 +710,7 @@ function settleTitle() {
       document.body.dataset.titleFlight = 'done';
       canvas.remove();
       ld.remove();
+      titleZone = null;
     };
     finishFlight = finish;
 
@@ -779,7 +830,9 @@ function settleTitle() {
   };
 
   ld.classList.add('sky-ready');
+  measureTitle();
   window.addEventListener('pointerdown', onSkip, true);
+  window.addEventListener('click', onSkip, true);
   window.addEventListener('keydown', onSkip, true);
   holdTimer = setTimeout(startFlight, HOLD);
 }

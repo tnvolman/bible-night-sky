@@ -19,7 +19,7 @@
 <canvas id="sky"></canvas>
 <div id="depart" aria-hidden="true"></div>
 <div id="labels"></div>
-<div id="loading"><div class="title">Bible Night Sky</div><div id="loadmsg">Gathering the stars…</div></div>
+<div id="loading"><div class="title">Bible Night Sky</div><div class="starline"><span>Every star is a verse.</span> <span>Every line is a cross-reference.</span></div><div id="loadmsg">Gathering the stars…</div></div>
 
 <header id="top">
   <div id="brandrow">
@@ -29,7 +29,7 @@
   </div>
   <div id="toolbar">
     <form id="searchform" autocomplete="off">
-      <input id="q" type="search" placeholder="John 3:16, Psalm 23, or a word…" enterkeyhint="search" aria-label="Search a reference or a word">
+      <input id="q" type="search" placeholder="John 3:16 or a word…" enterkeyhint="search" aria-label="Search a reference or a word">
     </form>
     <button id="wander" title="Fly to a well-connected verse">Wander</button>
     <button id="home" title="Back to the whole sky">Sky</button>
@@ -56,10 +56,10 @@
   <p id="halllink"><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Return to the Library</a></p>
 </aside>
 
-<div id="help">Drag to orbit · pinch or scroll to zoom · tap a star</div>
+<div id="help">Drag to turn · pinch to zoom · tap a star</div>
 <footer id="credit">
-  <div class="credit-line">Scripture from the King James Bible (1769). Public domain.<span aria-hidden="true"> · </span><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Living Library</a></div>
-  <div class="credit-sub">Cross-references from <a href="https://www.openbible.info/labs/cross-references/" target="_blank" rel="noopener">OpenBible.info</a> (CC BY), derived from the Treasury of Scripture Knowledge. Made by Michael McClanahan (@tnvolman).</div>
+  <div class="credit-line"><span class="credit-scripture">Scripture from the King James Bible (1769). Public domain.</span><span class="credit-lib"><span class="credit-sep" aria-hidden="true">·</span><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Living Library</a></span></div>
+  <div class="credit-sub"><span class="credit-xref">Cross-references adapted from <a href="https://openbible.info/" target="_blank" rel="noopener">OpenBible.info</a><span class="credit-sep" aria-hidden="true">·</span><a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></span><span class="credit-by"><span class="credit-sep" aria-hidden="true">·</span>Made by Michael McClanahan (@tnvolman)</span></div>
 </footer>
 <script type="module" src="app.js"></script>
 <script type="module" src="door-ui.js"></script>

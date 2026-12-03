@@ -12,6 +12,98 @@ fails = 0
 def check(name, ok, info=''):
     global fails
     print(('PASS' if ok else 'FAIL') + '  ' + name + (f'  ({info})' if info != '' else '')); fails += 0 if ok else 1
+IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+CREDIT_ROWS = "new Set([...document.querySelectorAll('#credit .credit-scripture, #credit .credit-lib, #credit .credit-xref, #credit .credit-by')].map(e => Math.round(e.getBoundingClientRect().top))).size"
+CREDIT_LINKS = "[...document.querySelectorAll('#credit .credit-sub a')].map(a => [a.textContent, a.getAttribute('href')])"
+# When the sky is ready, when the meteors start, and each title state, in page time.
+MARKS = """(() => { const tl = (window.__tl = {}); const mark = (k) => { if (!(k in tl)) tl[k] = performance.now(); };
+  new MutationObserver(() => { const l = document.querySelector('#loading');
+    if (l && l.classList.contains('sky-ready')) mark('ready');
+    if (document.querySelector('#title-flight')) mark('meteors');
+    const f = document.body && document.body.dataset.titleFlight; if (f) mark(f);
+  }).observe(document, { subtree: true, childList: true, attributes: true }); })()"""
+# Visible book labels that touch a box of on-screen words (the words' own box, not their full-width container).
+LABELS_UNDER = """(sel) => { const el = document.querySelector(sel); if (!el) return []; const r = document.createRange(); r.selectNodeContents(el);
+  const b = r.getBoundingClientRect();
+  return [...document.querySelectorAll('.lbl')].filter(l => +l.style.opacity >= 0.1).filter(l => { const a = l.getBoundingClientRect();
+    return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom; }).map(l => l.textContent); }"""
+# The touch area of a control: the run of points through its centre that still land on it.
+TOUCH = """(sel) => { const el = document.querySelector(sel); el.scrollIntoView({ block: 'center' });
+  const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const on = (x, y) => { const e = document.elementFromPoint(x, y); return !!e && (e === el || el.contains(e)); };
+  const run = (f) => { let a = 0, b = 0; while (a < 60 && on(...f(-(a + 1)))) a++; while (b < 60 && on(...f(b + 1))) b++; return [a, b]; };
+  const [up, down] = run((k) => [cx, cy + k]); const midY = cy + (down - up) / 2; const [left, right] = run((k) => [cx + k, midY]);
+  return [left + right + 1, up + down + 1]; }"""
+
+def round1_phone(b, name, w, h, inset_top, inset_bottom):
+    """Dec 2, 2026 review, round 1: the opening, star line, help line, credits, search hint, close button and touch areas."""
+    def new_page():
+        ctx = b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)
+        page = ctx.new_page(); errors = []
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        if inset_top or inset_bottom:
+            try:
+                ctx.new_cdp_session(page).send('Emulation.setSafeAreaInsetsOverride', {'insets': {'top': inset_top, 'topMax': inset_top, 'bottom': inset_bottom, 'bottomMax': inset_bottom, 'left': 0, 'leftMax': 0, 'right': 0, 'rightMax': 0}})
+            except Exception as e:
+                print(f'INFO  {name}: safe-area emulation not available ({e})')
+        page.add_init_script(MARKS)
+        return ctx, page, errors
+    # first visit in a new session: the full opening, with its 3.4 s hold
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html')
+    page.wait_for_function('window.__tl && window.__tl.ready', timeout=60000)
+    page.wait_for_timeout(500)
+    star = ' '.join(page.text_content('#loading .starline').split())
+    check(f'{name}: star line under the title', star == 'Every star is a verse. Every line is a cross-reference.', star)
+    check(f'{name}: star line clear of book labels', page.evaluate(LABELS_UNDER, '#loading .starline') == [], page.evaluate(LABELS_UNDER, '#loading .starline'))
+    page.wait_for_function('window.__tl.condense', timeout=30000)
+    hold = page.evaluate('window.__tl.condense - window.__tl.ready')
+    check(f'{name}: first visit keeps the 3.4 s hold', hold >= 3350, round(hold))
+    page.wait_for_function("document.body.dataset.titleFlight === 'done'", timeout=30000); page.wait_for_timeout(800)
+    help_text = page.text_content('#help')
+    check(f'{name}: help line text', help_text == 'Drag to turn · pinch to zoom · tap a star', help_text)
+    lines = page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#help')); return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size; })()")
+    check(f'{name}: help line on one line', lines == 1, lines)
+    check(f'{name}: help line clear of book labels', page.evaluate(LABELS_UNDER, '#help') == [], page.evaluate(LABELS_UNDER, '#help'))
+    gap = page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#help')); return document.querySelector('#credit').getBoundingClientRect().top - r.getBoundingClientRect().bottom; })()")
+    check(f'{name}: help line clears the credits', gap > 0, round(gap, 1))
+    check(f'{name}: credits clear of book labels', page.evaluate(LABELS_UNDER, '#credit') == [], page.evaluate(LABELS_UNDER, '#credit'))
+    size = page.evaluate("Math.min(...[...document.querySelectorAll('#credit, #credit *')].map(e => parseFloat(getComputedStyle(e).fontSize)))")
+    check(f'{name}: credits at least 11 px', size >= 11, size)
+    check(f'{name}: credits on three lines', page.evaluate(CREDIT_ROWS) == 3, page.evaluate(CREDIT_ROWS))
+    hint = page.get_attribute('#q', 'placeholder')
+    check(f'{name}: search hint', hint == 'John 3:16 or a word…' and page.evaluate("getComputedStyle(document.querySelector('#q'), '::placeholder').color") == 'rgb(138, 147, 176)', hint)
+    page.reload()
+    page.wait_for_function("window.__sky && window.__sky.ready && document.body.dataset.titleFlight === 'done'", timeout=60000); page.wait_for_timeout(800)
+    check(f'{name}: same session, the opening does not play again', not page.evaluate('!!window.__tl.meteors') and page.locator('#loading').count() == 0)
+    check(f'{name}: no console errors', not errors, errors[:3])
+    ctx.close()
+    # any tap skips the opening (a new session, tapping the search box during the hold)
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html')
+    page.wait_for_function('window.__tl && window.__tl.ready', timeout=60000); page.wait_for_timeout(300)
+    box = page.locator('#q').bounding_box(); page.touchscreen.tap(box['x'] + 30, box['y'] + box['height'] / 2)
+    page.wait_for_function("document.body.dataset.titleFlight === 'done'", timeout=5000)
+    check(f'{name}: a tap skips the opening', not page.evaluate('!!window.__tl.meteors'))
+    ctx.close()
+    # from the Library's moon: nothing covers the verse
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html?from=library#Psalm+8:3')
+    page.wait_for_function('window.__sky && window.__sky.ready && window.__sky.selected >= 0', timeout=60000)
+    page.wait_for_timeout(300)
+    check(f'{name}: Library link skips the opening', not page.evaluate('!!window.__tl.meteors') and page.locator('#loading').count() == 0 and page.inner_text('#vref') == '— Psalm 8:3', page.inner_text('#vref'))
+    check(f'{name}: help line hidden while a verse is open', page.evaluate("getComputedStyle(document.querySelector('#help')).opacity") == '0')
+    page.wait_for_function('!window.__sky.flying', timeout=10000); page.wait_for_timeout(500)
+    gap = page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#vtext')); return document.querySelector('#close').getBoundingClientRect().left - Math.max(...[...r.getClientRects()].map(x => x.right)); })()")
+    check(f'{name}: close button clear of the verse text', gap > 0, round(gap, 1))
+    for label, sel in [('×', '#close'), ('Library', '#door'), ('‹', '#prev'), ('›', '#next'), ('Voice', '#voicebox summary')]:
+        tw, th = page.evaluate(TOUCH, sel)
+        check(f'{name}: {label} touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
+    check(f'{name}: no "KJV" anywhere on the page', 'KJV' not in page.inner_text('body'))
+    check(f'{name}: no console errors (from the Library)', not errors, errors[:3])
+    ctx.close()
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
@@ -50,6 +142,8 @@ try:
         fl = page.locator('#credit .credit-line a[data-door]')
         check('footer Living Library door', fl.count() == 1 and fl.inner_text() == 'Living Library' and fl.get_attribute('href') == want, fl.count())
         check('footer Scripture line', page.inner_text('#credit .credit-line').startswith('Scripture from the King James Bible (1769). Public domain.'), page.inner_text('#credit .credit-line'))
+        check('credits on two lines (desktop)', page.evaluate(CREDIT_ROWS) == 2, page.evaluate(CREDIT_ROWS))
+        check('credits: OpenBible.info and CC BY 4.0 links', page.evaluate(CREDIT_LINKS) == [['OpenBible.info', 'https://openbible.info/'], ['CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/']], page.evaluate(CREDIT_LINKS))
         check('shooting-star mark in the header wordmark', page.locator('#brand svg.mark').count() == 1 and page.inner_text('#brand').strip() == 'Bible Night Sky')
         check('no logos.tnvolman.com link', page.locator('a[href*="logos.tnvolman.com"]').count() == 0)
         check('no "KJV" anywhere on the page', 'KJV' not in page.inner_text('body'))
@@ -100,6 +194,10 @@ try:
         md = page.locator('#door')
         check('mobile: header door visible, short label', md.is_visible() and md.inner_text().strip() == 'Library' and md.get_attribute('href').endswith('&verse=Psalm+23:1'), md.get_attribute('href'))
         check('no console errors (mobile)', not errors, errors[:3])
+        ctx.close()
+        # round 1 review fixes at iPhone SE and iPhone 15 Pro (59 px top / 34 px bottom safe area)
+        round1_phone(b, 'iPhone SE', 375, 667, 0, 0)
+        round1_phone(b, 'iPhone 15 Pro', 393, 852, 59, 34)
         b.close()
 finally:
     srv.terminate()
