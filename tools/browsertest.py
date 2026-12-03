@@ -530,6 +530,72 @@ def round4(b):
     check('no console errors (odd word links)', not errors, errors[:3])
     ctx.close()
 
+def round5(p):
+    """Dec 3, 2026: coming back from the Library on the iPhone home screen app. The Library opens in iOS's in-app sheet and
+    this page stays alive underneath; the gold 'leaving' veil used to stay up when the sheet closed, leaving only the navy
+    and a gold glow (Michael: "I clicked library from night sky iphone icon and it opened a pop up screen. Then I clicked
+    X and it takes me back to this."). WebKit keeps the page alive when the jump is cancelled, as the sheet does. Chromium
+    would swap in an error page, so this round runs in WebKit like the phone does."""
+    wk = (glob.glob(os.path.expanduser('~/.cache/ms-playwright/webkit-*/pw_run.sh')) or [None])[0]
+    try:
+        bw = p.webkit.launch()
+    except Exception:
+        bw = p.webkit.launch(executable_path=wk) if wk else None
+    if bw is None:
+        check('round 5: WebKit available', False, 'install it: playwright install webkit'); return
+    base = 'http://127.0.0.1:8765/index.html'
+    STATE = """() => ({ leaving: document.body.classList.contains('leaving'), veil: +getComputedStyle(document.getElementById('depart')).opacity,
+      top: +getComputedStyle(document.getElementById('top')).opacity, frames: window.__sky.frames, intro: !!document.getElementById('loading'),
+      shown: document.body.dataset.titleFlight || '' })"""
+    def new_page(standalone):
+        ctx = bw.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)
+        page = ctx.new_page(); errors = []
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.add_init_script(OPENING_PLAYED)
+        if standalone: page.add_init_script("Object.defineProperty(navigator, 'standalone', { value: true })")
+        page.route('https://tnvolman-logos.vercel.app/**', lambda r: r.abort())  # the jump never lands: the page stays, as under the sheet
+        page.goto(base); page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000); page.wait_for_timeout(1500)
+        return ctx, page, errors
+    # 1. home screen app: tap Library; the sheet opens over the page. No veil, and the sky is there when the sheet closes.
+    ctx, page, errors = new_page(True)
+    page.tap('#door'); page.wait_for_timeout(1800)
+    st = page.evaluate(STATE)
+    check('round 5: home screen app: Library tap puts up no veil', not st['leaving'] and st['veil'] == 0, st)
+    f0 = page.evaluate('window.__sky.frames'); page.wait_for_timeout(600)
+    check('round 5: home screen app: sky still drawing after the sheet', page.evaluate('window.__sky.frames') > f0 and st['top'] == 1, st)
+    ctx.close()
+    # 2. browser: the veil still plays on the way out, and comes off when the page is shown again (back-forward cache, sheet)
+    for how, js in [('pageshow from the cache', "dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))"),
+                    ('page visible again', "Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")]:
+        ctx, page, errors = new_page(False)
+        page.tap('#door'); page.wait_for_timeout(500)
+        check(f'round 5: browser: the veil still plays on the way out ({how})', page.evaluate(STATE)['leaving'])
+        page.evaluate(js); page.wait_for_timeout(1500)
+        st = page.evaluate(STATE)
+        check(f'round 5: browser: veil comes off on {how}', not st['leaving'] and st['veil'] == 0, st)
+        check(f'round 5: browser: no opening replay on {how}', not st['intro'] and st['shown'] == 'done', st)
+        ctx.close()
+    # 3. a jump that never took over is undone on its own
+    ctx, page, errors = new_page(False)
+    page.tap('#door'); page.wait_for_timeout(1500)
+    check('round 5: veil is up while the jump is pending', page.evaluate(STATE)['leaving'])
+    page.wait_for_timeout(4500)
+    st = page.evaluate(STATE)
+    check('round 5: a jump that never lands lifts the veil by itself', not st['leaving'] and st['veil'] == 0, st)
+    check('round 5: no console errors', not errors, errors[:3])
+    ctx.close()
+    # 4. the sky survives a lost and restored WebGL context, a hide and show, and a resize to nothing and back
+    ctx, page, errors = new_page(False)
+    page.evaluate("(() => { const c = document.getElementById('sky'); const g = window.__g = c.getContext('webgl2') || c.getContext('webgl'); window.__lose = g.getExtension('WEBGL_lose_context'); window.__lose.loseContext(); })()")
+    page.wait_for_timeout(400); page.evaluate('window.__lose.restoreContext()'); page.wait_for_timeout(1500)
+    f0 = page.evaluate('window.__sky.frames'); page.wait_for_timeout(500)
+    check('round 5: sky drawing after a lost and restored WebGL context', page.evaluate('window.__sky.frames') > f0 and not page.evaluate('window.__g.isContextLost()'))
+    page.set_viewport_size({'width': 1, 'height': 1}); page.wait_for_timeout(300); page.set_viewport_size({'width': 390, 'height': 844}); page.wait_for_timeout(800)
+    size = page.evaluate("[document.getElementById('sky').width, document.getElementById('sky').height]")
+    check('round 5: sky resized back after a resize to nothing', size == [780, 1688], size)
+    ctx.close(); bw.close()
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
@@ -537,6 +603,8 @@ def run(page, errors):
     return page.evaluate('window.__sky.stats')
 try:
     with sync_playwright() as p:
+        if os.environ.get('ROUND5_ONLY'):  # just the home screen app return checks
+            round5(p); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         b = p.chromium.launch(executable_path=exe, headless=True, args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'])
         # desktop
         ctx = b.new_context(viewport={'width': 1440, 'height': 900})
@@ -632,6 +700,8 @@ try:
         round2(b)
         # round 4: Light up a word
         round4(b)
+        # round 5: coming back from the Library on the home screen app
+        round5(p)
         b.close()
 finally:
     srv.terminate()

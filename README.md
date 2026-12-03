@@ -27,7 +27,7 @@ To rebuild the data, run `python3 tools/preprocess.py`. It reads its inputs from
     node tools/selftest.mjs        # data checks
     node tools/doortest.mjs        # the Library door links
     node tools/wordtest.mjs        # light up a word: matching, walking, marks, word links
-    python3 tools/browsertest.py   # headless Chromium: counts, search, tap, light up a word, phones, keyboard, console errors, screenshots
+    python3 tools/browsertest.py   # headless Chromium (and WebKit for the home screen app return): counts, search, tap, light up a word, phones, keyboard, console errors, screenshots
 
 Scripture from the King James Bible (1769). Public domain.
 Cross-references from OpenBible.info (CC BY), derived from the Treasury of Scripture Knowledge.
