@@ -73,7 +73,7 @@ def round1_phone(b, name, w, h, inset_top, inset_bottom):
     check(f'{name}: credits at least 11 px', size >= 11, size)
     check(f'{name}: credits on three lines', page.evaluate(CREDIT_ROWS) == 3, page.evaluate(CREDIT_ROWS))
     hint = page.get_attribute('#q', 'placeholder')
-    check(f'{name}: search hint', hint == 'John 3:16 or a word…' and page.evaluate("getComputedStyle(document.querySelector('#q'), '::placeholder').color") == 'rgb(138, 147, 176)', hint)
+    check(f'{name}: search hint', hint == 'Romans 5:8 or a word…' and page.evaluate("getComputedStyle(document.querySelector('#q'), '::placeholder').color") == 'rgb(138, 147, 176)', hint)
     page.reload()
     page.wait_for_function("window.__sky && window.__sky.ready && document.body.dataset.titleFlight === 'done'", timeout=60000); page.wait_for_timeout(800)
     check(f'{name}: same session, the opening does not play again', not page.evaluate('!!window.__tl.meteors') and page.locator('#loading').count() == 0)
