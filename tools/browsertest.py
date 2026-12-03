@@ -13,7 +13,7 @@ def check(name, ok, info=''):
     global fails
     print(('PASS' if ok else 'FAIL') + '  ' + name + (f'  ({info})' if info != '' else '')); fails += 0 if ok else 1
 IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
-CREDIT_ROWS = "new Set([...document.querySelectorAll('#credit .credit-scripture, #credit .credit-lib, #credit .credit-xref, #credit .credit-by')].map(e => Math.round(e.getBoundingClientRect().top))).size"
+CREDIT_ROWS = "new Set([...document.querySelectorAll('#credit .credit-scripture, #credit .credit-lib, #credit .credit-xref, #credit .credit-by')].filter(e => e.getClientRects().length).map(e => Math.round(e.getBoundingClientRect().top))).size"
 CREDIT_LINKS = "[...document.querySelectorAll('#credit .credit-sub a')].map(a => [a.textContent, a.getAttribute('href')])"
 # When the sky is ready, when the meteors start, and each title state, in page time.
 MARKS = """(() => { const tl = (window.__tl = {}); const mark = (k) => { if (!(k in tl)) tl[k] = performance.now(); };
@@ -103,7 +103,12 @@ def round1_phone(b, name, w, h, inset_top, inset_bottom):
     page.wait_for_function('!window.__sky.flying', timeout=10000); page.wait_for_timeout(500)
     gap = page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#vtext')); return document.querySelector('#close').getBoundingClientRect().left - Math.max(...[...r.getClientRects()].map(x => x.right)); })()")
     check(f'{name}: close button clear of the verse text', gap > 0, round(gap, 1))
-    for label, sel in [('×', '#close'), ('Library', '#door'), ('‹', '#prev'), ('›', '#next'), ('Voice', '#voicebox summary')]:
+    targets = [('×', '#close'), ('‹', '#prev'), ('›', '#next'), ('Voice', '#voicebox summary')]
+    if library_links(page):
+        targets.insert(1, ('Library', '#door'))
+    else:
+        check(f'{name}: Library door is hidden', not page.locator('#door').is_visible())
+    for label, sel in targets:
         tw, th = page.evaluate(TOUCH, sel)
         check(f'{name}: {label} touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
     check(f'{name}: no "KJV" anywhere on the page', 'KJV' not in page.inner_text('body'))
@@ -270,6 +275,9 @@ BOOKS = json.load(open(os.path.join(ROOT, 'data/books.json')))['books']
 BOOK_START = [0]
 for _b in BOOKS: BOOK_START.append(BOOK_START[-1] + sum(_b['chapters']))
 REF_TOKEN = lambda ref: ref.replace(' ', '+').replace(':', '%3A')
+
+def library_links(page):
+    return page.evaluate("document.documentElement.classList.contains('library-links')")
 
 def round4(b):
     """Dec 3, 2026, round 4: Light up a word. A word lights every verse that holds it, part of a word too ("light" also
@@ -569,7 +577,7 @@ def round5(p):
         return ctx, page, errors
     # 1. home screen app: tap Library; the sheet opens over the page. No veil, and the sky is there when the sheet closes.
     ctx, page, errors = new_page(True)
-    page.tap('#door'); page.wait_for_timeout(1800)
+    page.evaluate("document.getElementById('door').click()"); page.wait_for_timeout(1800)
     st = page.evaluate(STATE)
     check('round 5: home screen app: Library tap puts up no veil', not st['leaving'] and st['veil'] == 0, st)
     f0 = page.evaluate('window.__sky.frames'); page.wait_for_timeout(600)
@@ -579,7 +587,7 @@ def round5(p):
     for how, js in [('pageshow from the cache', "dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))"),
                     ('page visible again', "Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")]:
         ctx, page, errors = new_page(False)
-        page.tap('#door'); page.wait_for_timeout(500)
+        page.evaluate("document.getElementById('door').click()"); page.wait_for_timeout(500)
         check(f'round 5: browser: the veil still plays on the way out ({how})', page.evaluate(STATE)['leaving'])
         page.evaluate(js); page.wait_for_timeout(1500)
         st = page.evaluate(STATE)
@@ -588,7 +596,7 @@ def round5(p):
         ctx.close()
     # 3. a jump that never took over is undone on its own
     ctx, page, errors = new_page(False)
-    page.tap('#door'); page.wait_for_timeout(1500)
+    page.evaluate("document.getElementById('door').click()"); page.wait_for_timeout(1500)
     check('round 5: veil is up while the jump is pending', page.evaluate(STATE)['leaving'])
     page.wait_for_timeout(4500)
     st = page.evaluate(STATE)
@@ -606,6 +614,51 @@ def round5(p):
     check('round 5: sky resized back after a resize to nothing', size == [780, 1688], size)
     ctx.close(); bw.close()
 
+
+
+def title_home(b):
+    """The Bible Night Sky title zooms back out to the full home-page sky, without replaying the opening."""
+    ctx = b.new_context(viewport={'width': 1280, 'height': 800})
+    page = ctx.new_page(); errors = []
+    page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script(OPENING_PLAYED)
+    page.goto('http://127.0.0.1:8765/index.html')
+    page.wait_for_function("window.__sky && window.__sky.ready && window.__sky.textLoaded && document.body.dataset.titleFlight === 'done'", timeout=60000)
+    page.wait_for_function('!window.__sky.flying', timeout=10000); page.wait_for_timeout(300)
+    home = page.evaluate('window.__sky.cam')
+    home_star = page.evaluate('window.__sky.project(0)')
+    btn = page.locator('#brandbtn')
+    check('title is a Back to the full sky button', btn.count() == 1 and btn.get_attribute('aria-label') == 'Back to the full sky' and btn.get_attribute('type') == 'button')
+    box = btn.bounding_box()
+    check('title touch area is at least 44 px tall', box and box['height'] >= 44, None if not box else f"{round(box['width'])}×{round(box['height'])}")
+    page.evaluate("window.__sky.select(window.__sky.parseRef('John 3:16'))")
+    page.wait_for_function('window.__sky.selected >= 0 && !window.__sky.flying && !document.querySelector("#panel").hidden', timeout=15000); page.wait_for_timeout(300)
+    check('title home: John 3:16 is open', page.evaluate("window.__sky.selected >= 0 && !document.querySelector('#panel').hidden && document.querySelector('#vref')?.textContent.includes('John 3:16')"))
+    away = page.evaluate('window.__sky.cam')
+    check('title home: the camera has left the home view', abs(away['y'] - home['y']) > 20 or abs(away['z'] - home['z']) > 20, away)
+    page.click('#brandbtn')
+    page.wait_for_function('!window.__sky.flying && window.__sky.selected < 0', timeout=15000); page.wait_for_timeout(250)
+    after = page.evaluate("""(() => ({
+      selected: window.__sky.selected, panel: document.querySelector('#panel')?.hidden,
+      chapter: document.querySelector('#chapter')?.hidden, lit: window.__sky.lit,
+      href: location.href, hash: location.hash, search: location.search, q: document.querySelector('#q')?.value,
+      cam: window.__sky.cam, star: window.__sky.project(0), flight: document.body.dataset.titleFlight, loading: !!document.querySelector('#loading')
+    }))()""")
+    check('title home: the verse card is closed', after['selected'] == -1 and after['panel'] is True, after)
+    check('title home: the chapter view is closed', after['chapter'] is True)
+    check('title home: the hash and word query are cleared', after['hash'] == '' and after['search'] == '' and after['lit'] is None and after['q'] == '', after)
+    cam, star = after['cam'], after['star']
+    check('title home: the zoom matches the home view',
+          abs(cam['x'] - home['x']) < 2 and abs(cam['y'] - home['y']) < 2 and abs(cam['z'] - home['z']) < 2
+          and abs(cam['tx'] - home['tx']) < 2 and abs(cam['ty'] - home['ty']) < 2 and abs(cam['tz'] - home['tz']) < 2
+          and abs(star['x'] - home_star['x']) < 2 and abs(star['y'] - home_star['y']) < 2,
+          {'home': home, 'cam': cam, 'home_star': home_star, 'star': star})
+    check('title home: the opening was not replayed', after['flight'] == 'done' and after['loading'] is False, after)
+    check('title home: the Sky button is still there', page.locator('#home').is_visible() and page.locator('#home').inner_text().strip() == 'Sky')
+    check('title home: the Library door is hidden', not page.locator('#door').is_visible())
+    check('no console errors (title home)', not errors, errors[:3])
+    ctx.close()
 
 def round6(b):
     """Dec 3, 2026: Read full chapter. With a verse open, a button opens a scrollable view of the whole
@@ -741,6 +794,8 @@ try:
         if os.environ.get('ROUND5_ONLY'):  # just the home screen app return checks
             round5(p); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         b = p.chromium.launch(executable_path=exe, headless=True, args=['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'])
+        if os.environ.get('TITLE_HOME_ONLY'):
+            title_home(b); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         if os.environ.get('CHAPTER_ONLY'):
             round6(b); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         # desktop
@@ -766,12 +821,19 @@ try:
         check('no "KJV" label on citation', 'KJV' not in page.inner_text('#panel'))
         want = 'https://tnvolman-logos.vercel.app/?from=sky&verse=John+3:16'
         hl = page.locator('#halllink a')
-        check('verse panel door carries the verse', hl.count() == 1 and hl.get_attribute('href') == want and hl.inner_text() == 'Return to the Library', hl.get_attribute('href') if hl.count() else None)
         door = page.locator('#door')
-        check('header door visible and carries the verse', door.is_visible() and door.get_attribute('href') == want, door.get_attribute('href'))
-        check('header door accessible name', door.get_attribute('aria-label') == 'Return to the Library, bringing John 3:16', door.get_attribute('aria-label'))
         fl = page.locator('#credit .credit-line a[data-door]')
-        check('footer Living Library door', fl.count() == 1 and fl.inner_text() == 'Living Library' and fl.get_attribute('href') == want, fl.count())
+        if library_links(page):
+            check('verse panel door carries the verse', hl.count() == 1 and hl.get_attribute('href') == want and hl.inner_text() == 'Return to the Library', hl.get_attribute('href') if hl.count() else None)
+            check('header door visible and carries the verse', door.is_visible() and door.get_attribute('href') == want, door.get_attribute('href'))
+            check('header door accessible name', door.get_attribute('aria-label') == 'Return to the Library, bringing John 3:16', door.get_attribute('aria-label'))
+            check('footer Living Library door', fl.count() == 1 and fl.inner_text() == 'Living Library' and fl.get_attribute('href') == want, fl.count())
+        else:
+            check('header Library door is hidden', not door.is_visible())
+            check('verse panel Library link is hidden', not page.locator('#halllink').is_visible())
+            check('footer Living Library link is hidden', not page.locator('#credit .credit-lib').is_visible())
+            check('hidden door still carries the verse', door.get_attribute('href') == want, door.get_attribute('href'))
+            check('hidden door accessible name is still set', door.get_attribute('aria-label') == 'Return to the Library, bringing John 3:16', door.get_attribute('aria-label'))
         check('footer Scripture line', page.inner_text('#credit .credit-line').startswith('Scripture from the King James Bible (1769). Public domain.'), page.inner_text('#credit .credit-line'))
         check('credits on two lines (desktop)', page.evaluate(CREDIT_ROWS) == 2, page.evaluate(CREDIT_ROWS))
         check('credits: OpenBible.info and CC BY 4.0 links', page.evaluate(CREDIT_LINKS) == [['OpenBible.info', 'https://openbible.info/'], ['CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/']], page.evaluate(CREDIT_LINKS))
@@ -793,6 +855,7 @@ try:
         page.locator('#panel').evaluate('e=>e.hidden=false')
         page.click('#home'); page.wait_for_timeout(1800)
         check('door with no verse just opens the hall', page.locator('#door').get_attribute('href') == 'https://tnvolman-logos.vercel.app/?from=sky', page.locator('#door').get_attribute('href'))
+        if not library_links(page): check('Library door stays hidden at home', not page.locator('#door').is_visible())
         page.fill('#q', 'light'); page.press('#q', 'Enter'); page.wait_for_timeout(1500)
         lit = page.evaluate('window.__sky.lit')
         check('word search lights the matching stars', bool(lit) and lit['count'] == 414 and page.evaluate('window.__sky.litStars') == 414, lit and lit['count'])
@@ -827,7 +890,12 @@ try:
         k = page.evaluate('window.__sky.neighbors(window.__sky.selected)[0]'); xy = page.evaluate(f'window.__sky.project({k})')
         page.screenshot(path=os.path.join(ROOT, 'shots/mobile-selected.png'))
         md = page.locator('#door')
-        check('mobile: header door visible, short label', md.is_visible() and md.inner_text().strip() == 'Library' and md.get_attribute('href').endswith('&verse=Psalm+23:1'), md.get_attribute('href'))
+        if library_links(page):
+            check('mobile: header door visible, short label', md.is_visible() and md.inner_text().strip() == 'Library' and md.get_attribute('href').endswith('&verse=Psalm+23:1'), md.get_attribute('href'))
+        else:
+            check('mobile: header Library door is hidden', not md.is_visible())
+            check('mobile: hidden door still carries the verse', md.get_attribute('href').endswith('&verse=Psalm+23:1'), md.get_attribute('href'))
+
         check('no console errors (mobile)', not errors, errors[:3])
         ctx.close()
         # round 1 review fixes at iPhone SE and iPhone 15 Pro (59 px top / 34 px bottom safe area)
@@ -841,6 +909,7 @@ try:
         round5(p)
         # round 6: Read full chapter
         round6(b)
+        title_home(b)
         b.close()
 finally:
     srv.terminate()

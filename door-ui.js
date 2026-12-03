@@ -1,6 +1,8 @@
 // Bible Night Sky — wires every [data-door] link back to the Living Library.
 // Loaded on its own (not inside app.js) so the door works while the stars load.
-import { hashQuery, isCleanRef, libraryHref } from './door.js';
+import { hashQuery, isCleanRef, libraryHref, LIBRARY_LINKS } from './door.js';
+
+document.documentElement.classList.toggle('library-links', LIBRARY_LINKS);
 
 const doors = Array.from(document.querySelectorAll('a[data-door]'));
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;

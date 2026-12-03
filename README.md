@@ -12,6 +12,9 @@ Every verse of the King James Bible (1769) is a star. The 66 books lie along one
 - Read aloud uses the device's own speech voices and picks the most natural one available. You can change the voice in the panel.
 - Deep links work too, for example `index.html#John+3:16` for a verse, `index.html?word=light` for a lit word, or `index.html?word=lamp#Psalm+119:105` for both. Like a verse link, a word link opens without the title opening.
 - Keyboard: Tab reaches every control and connected verse; Enter or Space opens one. List opens the lit verses with the focus on the first one. Escape closes the list or a verse.
+- The Bible Night Sky title is a control: it closes any open verse, chapter or lit word and flies the camera back to the full home sky, without replaying the opening. The Sky button still keeps a lit word lit.
+- The Living Library door, verse-card link and footer link are hidden until the Library is more polished. Set `LIBRARY_LINKS` to `true` in `door.js` to show them again.
+- Shared links use a night-sky preview card (`og-image.png`). A link with `?word=` uses the same card.
 
 ## Run locally
     python3 -m http.server 8765    # then open http://127.0.0.1:8765/
@@ -30,6 +33,7 @@ To rebuild the data, run `python3 tools/preprocess.py`. It reads its inputs from
     node tools/wordtest.mjs        # light up a word: matching, walking, marks, word links
     node tools/chaptertest.mjs     # full chapter: bounds, titles, previous and next across books
     node tools/voicetest.mjs      # Read aloud voice picker: hide novelty voices, drop duplicate names
+    node tools/sharetest.mjs      # share card: Open Graph and Twitter tags, 1200×630 image
     python3 tools/browsertest.py   # headless Chromium (and WebKit for the home screen app return): counts, search, tap, light up a word, phones, keyboard, console errors, screenshots
 
 Scripture from the King James Bible (1769). Public domain.

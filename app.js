@@ -580,6 +580,16 @@ chapterEl.addEventListener('keydown', (e) => {
 
 // Sky keeps a lit word lit, so the whole pattern shows; × in the word bar clears it.
 $('#home').onclick = () => { clearSelection(); closeList(); flyHome(); };
+// The title flies the camera back to the home sky and clears any open verse, chapter or lit word,
+// without replaying the opening. The Sky button still keeps a lit word lit.
+function backToFullSky() {
+  closeList();
+  clearSelection();
+  clearWord();
+  $('#q').value = '';
+  flyHome();
+}
+$('#brandbtn').onclick = backToFullSky;
 $('#wander').onclick = () => {
   let k;
   if (lit) k = lit.hits[Math.floor(Math.random() * lit.hits.length)]; // wander among the lit verses
@@ -706,9 +716,12 @@ function renderWordBar() {
 }
 // On wider screens the verse panel sits below the word bar.
 function measureWordBar() {
+  const head = Math.ceil($('#top').getBoundingClientRect().bottom) + 8;
+  document.documentElement.style.setProperty('--head', `${head}px`);
   document.documentElement.style.setProperty('--wb', wordBar.hidden ? '0px' : `${wordBar.offsetHeight + 6}px`);
 }
 addEventListener('resize', measureWordBar);
+measureWordBar();
 strip.addEventListener('click', (e) => {
   if (!lit) return;
   const r = strip.getBoundingClientRect();
@@ -979,6 +992,7 @@ if (startWord) {
 Object.assign(sky, { ready: true, stats: { stars: stars.geometry.attributes.position.count, links: M, lineVertices: lineVerts, books: books.length }, select, search, refOf, neighbors: (k) => Array.from(neighbors(k)), project: (k) => { const v = P(k).project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (1 - (v.y * 0.5 + 0.5)) * innerHeight }; } });
 Object.defineProperties(sky, {
   selected: { get: () => selected }, flying: { get: () => !!fly }, textLoaded: { get: () => !!text },
+  cam: { get: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, ty: controls.target.y, tz: controls.target.z }) },
   lit: { get: () => (lit ? { word: lit.word, count: lit.hits.length, hits: Array.from(lit.hits), counts: lit.counts.slice() } : null) },
   litStars: { get: () => searchStars.geometry.attributes.position?.count || 0 },
   speaking: { get: () => walking || !!synth?.speaking },
@@ -990,6 +1004,11 @@ Object.defineProperties(sky, {
     return { title: chapterTitle(b, refName), start: b.start, end: b.end, count: b.count, current: selected };
   } },
 });
+function settleBrand(brand) {
+  (brand || $('#brand'))?.classList.add('settled');
+  const btn = $('#brandbtn');
+  if (btn) btn.tabIndex = 0;
+}
 function settleTitle() {
   const ld = $('#loading');
   const intro = ld && ld.querySelector('.title');
@@ -1015,7 +1034,7 @@ function settleTitle() {
   window.addEventListener('resize', () => { if (titleZone) measureTitle(); });
 
   const fadeInBrand = (removeDelay) => {
-    brand?.classList.add('settled');
+    settleBrand(brand);
     document.body.dataset.titleFlight = 'done';
     if (!ld) return;
     const ms = Math.max(120, removeDelay);
@@ -1055,7 +1074,7 @@ function settleTitle() {
     skipToSettled();
   };
 
-  if (!ld) { brand?.classList.add('settled'); return; }
+  if (!ld) { settleBrand(brand); return; }
   if (reduced || !intro || !brand) {
     fadeInBrand(reduced ? 280 : 1300);
     return;
@@ -1207,7 +1226,7 @@ function settleTitle() {
       if (idx >= 0) sky.afterFrame.splice(idx, 1);
       window.removeEventListener('resize', onResize);
       detachSkip();
-      brand.classList.add('settled');
+      settleBrand(brand);
       document.body.dataset.titleFlight = 'done';
       canvas.remove();
       ld.remove();
@@ -1297,7 +1316,7 @@ function settleTitle() {
         if (m.landed && !revealed) {
           revealed = true;
           flash = 1;
-          brand.classList.add('settled');
+          settleBrand(brand);
           document.body.dataset.titleFlight = 'reveal';
         }
       }

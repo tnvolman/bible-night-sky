@@ -2,6 +2,9 @@
 // Pure helpers (no DOM) so they can be unit-tested in Node: tools/doortest.mjs.
 
 export const LIBRARY_ORIGIN = 'https://tnvolman-logos.vercel.app';
+// Off until the Living Library is more polished. Set true to show the header door, the verse-card
+// hall link, and the footer Living Library link again. The door helpers and leaving-veil code stay.
+export const LIBRARY_LINKS = false;
 export const MAX_REF_LENGTH = 40;
 
 // A citation as the sky writes it: "John 3:16", "1 Corinthians 13:4", "Song of Solomon 2:4".
