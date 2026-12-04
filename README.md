@@ -42,4 +42,4 @@ To rebuild the data, run `python3 tools/preprocess.py`. It reads its inputs from
     python3 tools/browsertest.py   # headless Chromium (and WebKit for the home screen app return): counts, search, tap, light up a word, phones, keyboard, console errors, screenshots
 
 Scripture from the King James Bible (1769). Public domain.
-Cross-references from OpenBible.info (CC BY), derived from the Treasury of Scripture Knowledge.
+Cross-references from OpenBible.info (CC BY 4.0), derived from the Treasury of Scripture Knowledge. Tonight's verses from OpenBible.info's 750 Memory Verses (CC BY 3.0).

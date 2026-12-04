@@ -838,7 +838,7 @@ try:
             check('hidden door accessible name is still set', door.get_attribute('aria-label') == 'Return to the Library, bringing John 3:16', door.get_attribute('aria-label'))
         check('footer Scripture line', page.inner_text('#credit .credit-line').startswith('Scripture from the King James Bible (1769). Public domain.'), page.inner_text('#credit .credit-line'))
         check('credits on two lines (desktop)', page.evaluate(CREDIT_ROWS) == 2, page.evaluate(CREDIT_ROWS))
-        check('credits: OpenBible.info and CC BY 4.0 links', page.evaluate(CREDIT_LINKS) == [['OpenBible.info', 'https://openbible.info/'], ['CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/']], page.evaluate(CREDIT_LINKS))
+        check('credits: OpenBible.info and CC BY 4.0 links', page.evaluate(CREDIT_LINKS) == [["Tonight's verses", 'https://www.openbible.info/blog/2009/05/750-memory-verses-for-you/'], ['OpenBible.info', 'https://openbible.info/'], ['CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/'], ['CC BY 3.0', 'https://creativecommons.org/licenses/by/3.0/']], page.evaluate(CREDIT_LINKS))
         check('shooting-star mark in the header wordmark', page.locator('#brand svg.mark').count() == 1 and page.inner_text('#brand').strip() == 'Bible Night Sky')
         check('no logos.tnvolman.com link', page.locator('a[href*="logos.tnvolman.com"]').count() == 0)
         check('no "KJV" anywhere on the page', 'KJV' not in page.inner_text('body'))

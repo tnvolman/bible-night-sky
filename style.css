@@ -109,16 +109,17 @@ button:disabled:hover{border-color:rgba(255,255,255,.14)}
 #credit .credit-line a{color:var(--doorway-gold);text-underline-offset:2px}
 #credit .credit-sub{color:#6f7896;font-size:11px}
 #credit .credit-sep{margin:0 .45em}
+.credit-break{display:none}
 #halllink{margin:0 0 2px;font-size:12.5px}
 #halllink a{color:var(--doorway-gold)}
 @media (max-width:640px){
   #brand{font-size:13px}
   #loading .starline{font-size:16px}
-  #panel{left:8px;right:8px;width:auto;top:auto;bottom:calc(58px + env(safe-area-inset-bottom));max-height:46vh;padding:14px}
+  #panel{left:8px;right:8px;width:auto;top:auto;bottom:calc(74px + env(safe-area-inset-bottom));max-height:46vh;padding:14px}
   #vtext{font-size:17px}
   #wander,#home{padding:8px 10px}
-  #help{bottom:calc(64px + env(safe-area-inset-bottom))}
-  /* Credits at 11 px take three lines on a phone: Scripture / cross-references / Library and byline. */
+  #help{bottom:calc(82px + env(safe-area-inset-bottom))}
+  /* Credits at 11 px: Scripture / xref + licenses (a tidy wrap) / byline. Library stays hidden. */
   #credit{display:flex;flex-wrap:wrap;justify-content:center}
   #credit .credit-line,#credit .credit-sub{display:contents}
   #credit .credit-scripture{flex-basis:100%;order:1}
@@ -126,6 +127,8 @@ button:disabled:hover{border-color:rgba(255,255,255,.14)}
   #credit .credit-lib{order:3}
   #credit .credit-by{order:4}
   #credit .credit-lib .credit-sep{display:none}
+  .credit-break{display:block}
+  .credit-break + .credit-sep{display:none}
   /* While a verse is open on a phone, the word bar keeps only its top row. */
   body.reading #wb-strip,body.reading .wb-ends{display:none}
 }

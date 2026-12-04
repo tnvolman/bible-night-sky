@@ -84,7 +84,9 @@ check('an empty citation stays empty', citeRef('') === '' && citeRef('   ') === 
 
 const nightSrc = readFileSync(join(root, 'night.js'), 'utf8');
 const dataSrc = readFileSync(join(root, 'data/tonight.json'), 'utf8');
+const html = readFileSync(join(root, 'index.html'), 'utf8');
 check('no "KJV" in the helpers or the verse list', !nightSrc.includes('KJV') && !dataSrc.includes('KJV') && !citeRef('Psalm 8:3').includes('KJV'));
+check('the footer credits Tonight\'s verses to OpenBible.info under CC BY 3.0', html.includes("Tonight's verses") && html.includes('https://www.openbible.info/blog/2009/05/750-memory-verses-for-you/') && html.includes('https://creativecommons.org/licenses/by/3.0/') && html.includes('CC BY 3.0'));
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
 process.exit(fails ? 1 : 0);
