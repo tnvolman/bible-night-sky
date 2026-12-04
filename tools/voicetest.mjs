@@ -1,4 +1,5 @@
 // Unit tests for the Read aloud voice picker. Run: node tools/voicetest.mjs
+import { readFileSync } from 'node:fs';
 import { isNoveltyVoice, pickVoices, voiceScore } from '../voices.js';
 
 let fails = 0;
@@ -33,6 +34,11 @@ check('of two Samanthas, the Enhanced or Premium copy wins the shared name', pic
 const same = pickVoices([v('Samantha'), { name: 'Samantha', lang: 'en-US', localService: false }]);
 check('a duplicate name is kept only once', same.length === 1 && same[0].name === 'Samantha');
 check('empty and odd input is safe', pickVoices(null).length === 0 && pickVoices([]).length === 0 && !isNoveltyVoice('') && voiceScore(null) < 0);
+
+const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const hint = (html.match(/<p class="hint">([\s\S]*?)<\/p>/) || [,''] )[1];
+check('the voice hint is honest about iPhone voices', hint.includes('Speak Screen') && hint.includes('standard voices') && !hint.includes('Spoken Content') && !hint.includes('Best voices are chosen first'), hint);
+
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

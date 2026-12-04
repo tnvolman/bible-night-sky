@@ -5,6 +5,8 @@ import { fromLibrary, hashQuery } from './door.js';
 import { chapterBounds, chapterTitle, nextChapter, nextInChapter, prevChapter } from './chapter.js';
 import { pickVoices } from './voices.js';
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
+import { citeRef, localDateKey, verseOfTheNight } from './night.js';
+import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -206,6 +208,26 @@ const pathMat = new THREE.ShaderMaterial({
 const pathLines = new THREE.LineSegments(new THREE.BufferGeometry(), pathMat); pathLines.frustumCulled = false; scene.add(pathLines);
 const litStars = new THREE.Points(new THREE.BufferGeometry(), starMaterial(1)); litStars.frustumCulled = false; scene.add(litStars);
 const searchStars = new THREE.Points(new THREE.BufferGeometry(), starMaterial(0.6)); searchStars.frustumCulled = false; scene.add(searchStars);
+const tonightStars = new THREE.Points(new THREE.BufferGeometry(), starMaterial(1.4)); tonightStars.frustumCulled = false; scene.add(tonightStars);
+const tonightHalo = (() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const x = cv.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,236,200,0.95)'); g.addColorStop(0.28, 'rgba(243,217,160,0.4)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  s.scale.set(16, 16, 1); scene.add(s); return s;
+})();
+const csStars = new THREE.Points(new THREE.BufferGeometry(), starMaterial(0.35)); csStars.frustumCulled = false; scene.add(csStars);
+const csMat = new THREE.ShaderMaterial({
+  uniforms: { ...uniforms, uGain: { value: 1 } },
+  vertexShader: `attribute vec3 aColor; varying vec3 vC; void main(){ vC=aColor; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);} `,
+  fragmentShader: `uniform float uTime; uniform float uGain; varying vec3 vC; void main(){ float tw = 0.8 + 0.2*sin(uTime*0.6); gl_FragColor=vec4(vC*uGain*tw,1.0);} `,
+  blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+});
+const csLines = new THREE.LineSegments(new THREE.BufferGeometry(), csMat); csLines.frustumCulled = false; scene.add(csLines);
+const tonightK = verseOfTheNight(localDateKey(), N);
+let savedStars = loadStars(localStorage, N);
+
 
 // book labels
 const labelsEl = $('#labels');
@@ -324,6 +346,7 @@ function select(k, travel = true) {
   syncUrl();
   updateWalk(); renderWordBar();
   dispatchEvent(new Event('sky:verse'));
+  rememberStar(k);
   wake();
 }
 // The address bar always holds what is on screen, so it can be shared: ?word=lamp#Psalm+119:105
@@ -335,6 +358,7 @@ function syncUrl() {
 function setGains() {
   starGain.value = lit ? 0.5 : 1;
   lineGain.value = selected >= 0 ? 0.45 : lit ? 0.6 : 1;
+  csMat.uniforms.uGain.value = lit ? 0.7 : 1;
 }
 // Focus: opening a verse moves focus to the panel and announces it; closing hands focus back to what opened it.
 const announcer = $('#announce');
@@ -590,6 +614,127 @@ function backToFullSky() {
   flyHome();
 }
 $('#brandbtn').onclick = backToFullSky;
+
+// Tonight's verse: one star, seeded by the local date, glows a little brighter. The centered line opens it.
+// My constellation: every verse you open is saved on this device and joined by faint lines, in that order.
+function drawTonight() {
+  if (tonightK < 0) return;
+  const sp = new Float32Array(3), sc = new Float32Array(3), ss = new Float32Array(1);
+  const at = P(tonightK);
+  sp.set(at.toArray(), 0);
+  sc.set([1.35, 1.2, 0.75], 0);
+  ss[0] = 6.5;
+  tonightStars.geometry.dispose(); tonightStars.geometry = pointsGeom(sp, sc, ss);
+  tonightStars.material.uniforms.uBoost.value = reducedMotion.matches ? 0 : 1.4;
+  tonightHalo.position.copy(at);
+  tonightHalo.scale.set(reducedMotion.matches ? 12 : 16, reducedMotion.matches ? 12 : 16, 1);
+}
+function drawConstellation() {
+  const list = savedStars;
+  if (!list.length) {
+    csStars.geometry.dispose(); csStars.geometry = new THREE.BufferGeometry();
+    csLines.geometry.dispose(); csLines.geometry = new THREE.BufferGeometry();
+    wake();
+    return;
+  }
+  const n = list.length;
+  const sp = new Float32Array(n * 3), sc = new Float32Array(n * 3), ss = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = list[i];
+    sp.set(P(k).toArray(), 3 * i);
+    sc.set([col[3 * k] * 0.9 + 0.25, col[3 * k + 1] * 0.9 + 0.2, col[3 * k + 2] * 0.9 + 0.15], 3 * i);
+    ss[i] = 3.4;
+  }
+  csStars.geometry.dispose(); csStars.geometry = pointsGeom(sp, sc, ss);
+  const edges = constellationEdges(list);
+  const SEGH = isPhone ? 8 : 12;
+  const lp = new Float32Array(Math.max(0, edges.length) * SEGH * 6);
+  const lc = new Float32Array(Math.max(0, edges.length) * SEGH * 6);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), m = new THREE.Vector3(), q = new THREE.Vector3(), prev = new THREE.Vector3();
+  let o = 0;
+  for (let i = 0; i < edges.length; i++) {
+    const ia = edges[i][0], ib = edges[i][1];
+    P(ia, a); P(ib, b);
+    const d = a.distanceTo(b);
+    m.addVectors(a, b).multiplyScalar(0.5); m.y += d * 0.16;
+    prev.copy(a);
+    for (let s = 1; s <= SEGH; s++) {
+      const t = s / SEGH, u = 1 - t;
+      q.set(u * u * a.x + 2 * u * t * m.x + t * t * b.x, u * u * a.y + 2 * u * t * m.y + t * t * b.y, u * u * a.z + 2 * u * t * m.z + t * t * b.z);
+      for (const [pt, tt] of [[prev, (s - 1) / SEGH], [q, t]]) {
+        lp.set([pt.x, pt.y, pt.z], o);
+        for (let ch = 0; ch < 3; ch++) lc[o + ch] = (col[3 * ia + ch] * (1 - tt) + col[3 * ib + ch] * tt) * 0.85 + 0.18;
+        o += 3;
+      }
+      prev.copy(q);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(lc, 3));
+  csLines.geometry.dispose(); csLines.geometry = g;
+  wake();
+}
+function renderNightBar() {
+  const tn = $('#tonight'), refEl = $('#tn-ref'), countEl = $('#cs-count'), mine = $('#mystars');
+  if (!tn || tonightK < 0) return;
+  const ref = refOf(tonightK);
+  if (refEl) refEl.textContent = citeRef(ref);
+  tn.setAttribute('aria-label', `Tonight's verse, ${ref}`);
+  const n = savedStars.length;
+  if (countEl) countEl.textContent = n ? String(n) : '';
+  if (mine) mine.setAttribute('aria-label', n ? `My constellation, ${n} ${n === 1 ? 'star' : 'stars'}` : 'My constellation');
+  measureWordBar();
+}
+function rememberStar(k) {
+  const next = addStar(savedStars, k, N);
+  if (next.length === savedStars.length) return;
+  savedStars = saveStars(localStorage, next, N);
+  drawConstellation();
+  renderNightBar();
+  if (!$('#starlist')?.hidden) renderStarList();
+}
+function renderStarList() {
+  const box = $('#sl-body'); if (!box) return;
+  box.replaceChildren();
+  if (!savedStars.length) {
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = 'Open a star to begin your constellation.';
+    box.append(meta);
+    return;
+  }
+  for (const i of savedStars) {
+    const d = document.createElement('button'); d.type = 'button'; d.className = 'item';
+    const b = document.createElement('b'); b.textContent = citeRef(refOf(i));
+    const sp = document.createElement('span'); if (text) sp.textContent = snippet(text[i], 110);
+    d.append(b, sp); d.onclick = () => { select(i); closeStarList(); }; box.append(d);
+  }
+}
+function showStarList() {
+  closeWordList();
+  const sl = $('#starlist'); if (!sl) return;
+  renderStarList();
+  sl.hidden = false;
+  $('#mystars')?.setAttribute('aria-expanded', 'true');
+  sl.focus({ preventScroll: true });
+  announce(savedStars.length ? `Your constellation, ${savedStars.length} ${savedStars.length === 1 ? 'star' : 'stars'}.` : 'Open a star to begin your constellation.');
+}
+$('#tonight').onclick = () => { if (tonightK >= 0) { closeList(); select(tonightK); } };
+$('#mystars').onclick = (e) => {
+  if (!$('#starlist').hidden) { closeStarList(); return; }
+  showStarList();
+  if (e.detail === 0) ($('#starlist .item') || $('#sl-clear'))?.focus({ preventScroll: true });
+};
+$('#sl-close').onclick = () => { closeStarList(); };
+$('#sl-clear').onclick = () => {
+  savedStars = clearStars(localStorage);
+  drawConstellation();
+  renderNightBar();
+  renderStarList();
+  announce('Your constellation is cleared.');
+};
+
 $('#wander').onclick = () => {
   let k;
   if (lit) k = lit.hits[Math.floor(Math.random() * lit.hits.length)]; // wander among the lit verses
@@ -721,7 +866,9 @@ function measureWordBar() {
   document.documentElement.style.setProperty('--wb', wordBar.hidden ? '0px' : `${wordBar.offsetHeight + 6}px`);
 }
 addEventListener('resize', measureWordBar);
-measureWordBar();
+drawTonight();
+drawConstellation();
+renderNightBar();
 strip.addEventListener('click', (e) => {
   if (!lit) return;
   const r = strip.getBoundingClientRect();
@@ -788,8 +935,16 @@ $('#vtext').addEventListener('click', (e) => {
 });
 
 // The list of lit verses opens from the word bar, so the sky stays in view.
-function closeList() { $('#results').hidden = true; $('#wb-list').setAttribute('aria-expanded', 'false'); }
+function closeWordList() { $('#results').hidden = true; $('#wb-list').setAttribute('aria-expanded', 'false'); }
+function closeStarList() {
+  const sl = $('#starlist');
+  if (!sl || sl.hidden) return;
+  sl.hidden = true;
+  $('#mystars')?.setAttribute('aria-expanded', 'false');
+}
+function closeList() { closeWordList(); closeStarList(); }
 function showMessage(msg) {
+  closeStarList();
   const box = $('#results'), meta = document.createElement('div');
   meta.className = 'meta'; meta.textContent = msg;
   box.replaceChildren(meta); box.hidden = false;
@@ -798,6 +953,7 @@ function showMessage(msg) {
 }
 function showList() {
   if (!lit) return;
+  closeStarList();
   const box = $('#results'), { word, hits } = lit, meta = document.createElement('div');
   meta.className = 'meta';
   meta.textContent = `“${word}” shines in ${plural(hits.length, 'verse')}${hits.length > 80 ? ' · showing the first 80' : ''}`;
@@ -838,8 +994,15 @@ addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
   if (chapterOpen()) { e.preventDefault(); closeChapter(); return; }
   const box = $('#results'), a = document.activeElement;
-  if (!box.hidden && box.contains(a)) { closeList(); $('#wb-list').focus({ preventScroll: true }); return; }
-  if (!box.hidden && ($('#toolbar').contains(a) || wordBar.contains(a))) { closeList(); return; }
+  if (!box.hidden && box.contains(a)) { closeWordList(); $('#wb-list').focus({ preventScroll: true }); return; }
+  if (!box.hidden && ($('#toolbar').contains(a) || wordBar.contains(a))) { closeWordList(); return; }
+  const sl = $('#starlist');
+  if (sl && !sl.hidden) {
+    e.preventDefault();
+    closeStarList();
+    if (sl.contains(a)) $('#mystars')?.focus({ preventScroll: true });
+    return;
+  }
   if (!panelEl.hidden) { e.preventDefault(); clearSelection(); }
 });
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
@@ -995,6 +1158,8 @@ Object.defineProperties(sky, {
   cam: { get: () => ({ x: camera.position.x, y: camera.position.y, z: camera.position.z, tx: controls.target.x, ty: controls.target.y, tz: controls.target.z }) },
   lit: { get: () => (lit ? { word: lit.word, count: lit.hits.length, hits: Array.from(lit.hits), counts: lit.counts.slice() } : null) },
   litStars: { get: () => searchStars.geometry.attributes.position?.count || 0 },
+  tonight: { get: () => tonightK },
+  constellation: { get: () => savedStars.slice() },
   speaking: { get: () => walking || !!synth?.speaking },
   paused: { get: () => paused },
   chapter: { get: () => {

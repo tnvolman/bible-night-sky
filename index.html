@@ -51,6 +51,13 @@
     <button id="wander" title="Fly to a well-connected verse">Wander</button>
     <button id="home" title="Back to the whole sky">Sky</button>
   </div>
+  <div id="nightbar">
+    <button type="button" id="tonight">
+      <span class="tn-label">Tonight's verse</span>
+      <span id="tn-ref"></span>
+    </button>
+    <button type="button" id="mystars" aria-expanded="false" aria-controls="starlist">My constellation<span id="cs-count" class="cs-count"></span></button>
+  </div>
   <div id="wordbar" hidden>
     <div class="wb-head">
       <p class="wb-title"><span id="wb-word"></span> <span id="wb-count"></span><span id="wb-note" aria-hidden="true"></span></p>
@@ -62,6 +69,14 @@
     <div class="wb-ends"><button type="button" id="wb-first"><span class="wb-dim">First</span> <span class="wb-ref"></span></button><button type="button" id="wb-last"><span class="wb-dim">Last</span> <span class="wb-ref"></span></button></div>
   </div>
   <div id="results" hidden></div>
+  <div id="starlist" hidden role="dialog" aria-label="My constellation" tabindex="-1">
+    <div class="sl-head">
+      <button type="button" id="sl-close" aria-label="Close the list">×</button>
+      <p class="sl-title">My constellation</p>
+      <button type="button" id="sl-clear">Clear</button>
+    </div>
+    <div id="sl-body"></div>
+  </div>
 </header>
 
 <aside id="panel" hidden role="dialog" aria-label="Verse" tabindex="-1">
@@ -80,7 +95,7 @@
   <details id="voicebox">
     <summary>Voice</summary>
     <select id="voice"></select>
-    <p class="hint">Best voices are chosen first (Natural, Neural, Premium, Enhanced). On iPhone, download one in Settings › Accessibility › Spoken Content › Voices.</p>
+    <p class="hint">On iPhone, websites can only use the standard voices. For Premium voices, use Speak Screen: swipe down with two fingers.</p>
   </details>
   <p id="halllink"><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Return to the Library</a></p>
 </aside>
