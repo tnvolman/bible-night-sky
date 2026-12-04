@@ -1,5 +1,10 @@
 // Bible Night Sky — tonight's verse. © 2026 Michael McClanahan (@tnvolman)
 // Pure helpers (no DOM) so they can be unit-tested in Node: tools/nighttest.mjs.
+//
+// Tonight's verse is drawn from data/tonight.json: 365 well-loved verses, based on
+// OpenBible.info's 750 Memory Verses (https://www.openbible.info/blog/2009/05/750-memory-verses-for-you/,
+// CC BY 3.0), ranked by popularity on that site. The data file records the source,
+// the range choices, and the verses we skipped. The ESV wording from the source is not used.
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -23,11 +28,26 @@ export function dateHash(key) {
   return h >>> 0;
 }
 
-/** The verse index (0 … nVerses-1) that this local date lights. Invalid input is -1. */
-export function verseOfTheNight(dateKey, nVerses) {
+/** Turn citation strings ("John 3:16") into sky verse indexes with the caller's parseRef. */
+export function tonightIndexes(refs, parseRef) {
+  if (!Array.isArray(refs) || typeof parseRef !== 'function') return [];
+  const out = [], seen = new Set();
+  for (const ref of refs) {
+    if (typeof ref !== 'string') continue;
+    const k = parseRef(ref);
+    if (!Number.isInteger(k) || k < 0 || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+  }
+  return out;
+}
+
+/** The sky verse index this local date lights from the loved-verses list. Invalid input is -1. */
+export function verseOfTheNight(dateKey, list) {
   if (typeof dateKey !== 'string' || !DATE_KEY.test(dateKey)) return -1;
-  if (!Number.isInteger(nVerses) || nVerses <= 0) return -1;
-  return dateHash('tonight:' + dateKey) % nVerses;
+  if (!Array.isArray(list) || list.length === 0) return -1;
+  const pick = list[dateHash('tonight:' + dateKey) % list.length];
+  return Number.isInteger(pick) && pick >= 0 ? pick : -1;
 }
 
 /** "— Psalm 8:3" — the citation on one line, never a translation name. */

@@ -599,6 +599,8 @@ def round5(p):
     page.evaluate("document.getElementById('door').click()"); page.wait_for_timeout(1500)
     check('round 5: veil is up while the jump is pending', page.evaluate(STATE)['leaving'])
     page.wait_for_timeout(4500)
+    # restore() drops .leaving at 5 s; the veil then fades for 0.95 s. Wait for the fade to finish.
+    page.wait_for_function("() => +getComputedStyle(document.getElementById('depart')).opacity === 0", timeout=2000)
     st = page.evaluate(STATE)
     check('round 5: a jump that never lands lifts the veil by itself', not st['leaving'] and st['veil'] == 0, st)
     check('round 5: no console errors', not errors, errors[:3])

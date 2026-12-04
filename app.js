@@ -5,7 +5,7 @@ import { fromLibrary, hashQuery } from './door.js';
 import { chapterBounds, chapterTitle, nextChapter, nextInChapter, prevChapter } from './chapter.js';
 import { pickVoices } from './voices.js';
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
-import { citeRef, localDateKey, verseOfTheNight } from './night.js';
+import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
 
 const $ = (s) => document.querySelector(s);
@@ -15,9 +15,10 @@ const isPhone = matchMedia('(max-width: 640px)').matches || /iPhone|Android/i.te
 // ---------- data ----------
 // The sky needs only the book list and the links, so it draws first. The verse text (data/bible.json,
 // the big file) starts loading right after and fills in when it arrives; until then a verse says "Loading verse…".
-const [{ books }, linkBuf] = await Promise.all([
+const [{ books }, linkBuf, tonightData] = await Promise.all([
   fetch('data/books.json').then((r) => r.json()),
   fetch('data/links.bin').then((r) => r.arrayBuffer()),
+  fetch('data/tonight.json').then((r) => r.json()),
 ]);
 let text = null, textFailed = false;
 const textReady = fetch('data/bible.json')
@@ -225,7 +226,7 @@ const csMat = new THREE.ShaderMaterial({
   blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
 });
 const csLines = new THREE.LineSegments(new THREE.BufferGeometry(), csMat); csLines.frustumCulled = false; scene.add(csLines);
-const tonightK = verseOfTheNight(localDateKey(), N);
+let tonightK = -1; // set once parseRef can resolve data/tonight.json
 let savedStars = loadStars(localStorage, N);
 
 
@@ -789,6 +790,7 @@ function parseRef(q) {
   return chStart[b][c - 1] + v - 1;
 }
 sky.parseRef = parseRef;
+tonightK = verseOfTheNight(localDateKey(), tonightIndexes(tonightData.verses, parseRef));
 const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
 
 // ---------- light up a word ----------
