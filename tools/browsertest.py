@@ -786,6 +786,167 @@ def round6(b):
     check('chapter (phone): no console errors', not errors, errors[:3])
     ctx.close()
 
+
+# WCAG 2 contrast (sRGB). AA for normal text is 4.5:1.
+def rel_lum(r, g, b):
+    def ch(c):
+        c = c / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+def contrast_ratio(c1, c2):
+    l1, l2 = rel_lum(*c1), rel_lum(*c2)
+    lighter, darker = max(l1, l2), min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+def parse_css_color(s):
+    s = (s or '').strip()
+    if s.startswith('rgba'):
+        parts = s[s.find('(') + 1:s.rfind(')')].split(',')
+        return tuple(float(parts[i]) for i in range(4))
+    if s.startswith('rgb'):
+        parts = s[s.find('(') + 1:s.rfind(')')].split(',')
+        return tuple(float(parts[i]) for i in range(3)) + (1.0,)
+    raise ValueError(f'unparsed color: {s}')
+
+def composite_over(fg, bg):
+    r, g, b, a = fg
+    br, bg_, bb, ba = bg if len(bg) == 4 else (*bg, 1.0)
+    return (a * r + (1 - a) * br, a * g + (1 - a) * bg_, a * b + (1 - a) * bb)
+
+LINE_WORDS = """(sel) => { const el = document.querySelector(sel); const node = el && el.firstChild;
+  if (!node || node.nodeType !== 3) return { lines: 0, last: [], lastCount: 0 };
+  const text = node.textContent, words = text.trim().split(/\\s+/); let i = 0, rows = [];
+  for (const w of words) { const start = text.indexOf(w, i); const r = document.createRange();
+    r.setStart(node, start); r.setEnd(node, start + w.length);
+    rows.push({ w, top: Math.round(r.getBoundingClientRect().top) }); i = start + w.length; }
+  const tops = [...new Set(rows.map(x => x.top))].sort((a, b) => a - b);
+  const last = rows.filter(x => x.top === tops[tops.length - 1]);
+  return { lines: tops.length, last: last.map(x => x.w), lastCount: last.length, words: words.length }; }"""
+
+def visithint(b, shot_dir=None):
+    """First-visit hint: exact copy, first visit only, dismissed by a star tap or a search, wraps without a lone last word, AA contrast."""
+    shot_dir = shot_dir or os.path.join(tempfile.gettempdir(), 'bns-visithint')
+    os.makedirs(shot_dir, exist_ok=True)
+    LINE1, LINE2 = 'Every star is a verse.', 'Tap one to read it, or search a word and watch it light up.'
+
+    def new_page(w=1280, h=800, scripts=(OPENING_PLAYED,), **opts):
+        ctx = b.new_context(viewport={'width': w, 'height': h}, **opts)
+        page = ctx.new_page(); errors = []
+        page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        for s in scripts: page.add_init_script(s)
+        return ctx, page, errors
+
+    def wait_ready(page):
+        page.wait_for_function("window.__sky && window.__sky.ready && document.body.dataset.titleFlight === 'done'", timeout=60000)
+        page.wait_for_function("!document.querySelector('#loading')", timeout=10000)
+        page.wait_for_timeout(200)
+
+    def copy_of(page):
+        return [page.inner_text('#visithint .vh-line1').strip(), page.inner_text('#visithint .vh-line2').strip()]
+
+    def shown(page):
+        return page.evaluate("!document.querySelector('#visithint').hidden && getComputedStyle(document.querySelector('#visithint')).display !== 'none'")
+
+    # first visit at 1280 and 390: the hint is shown, copy is exact, no close button, wrap and contrast
+    for name, w, h, opts in (
+        ('1280', 1280, 800, {}),
+        ('390', 390, 844, dict(device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)),
+    ):
+        ctx, page, errors = new_page(w, h, **opts)
+        page.goto('http://127.0.0.1:8765/index.html')
+        wait_ready(page)
+        page.wait_for_function("!document.querySelector('#visithint').hidden", timeout=5000)
+        check(f'visit hint ({name}): shown on a first visit', shown(page))
+        check(f'visit hint ({name}): exact copy', copy_of(page) == [LINE1, LINE2], copy_of(page))
+        check(f'visit hint ({name}): no close button', page.locator('#visithint button, #visithint [aria-label*="close" i], #visithint [aria-label*="dismiss" i]').count() == 0)
+        wrap = page.evaluate(LINE_WORDS, '#visithint .vh-line2')
+        check(f'visit hint ({name}): line 2 has no single word alone on the last line',
+              wrap['lines'] == 1 or wrap['lastCount'] >= 2, wrap)
+        wrap1 = page.evaluate(LINE_WORDS, '#visithint .vh-line1')
+        check(f'visit hint ({name}): line 1 has no single word alone on the last line',
+              wrap1['lines'] == 1 or wrap1['lastCount'] >= 2, wrap1)
+        tw = page.evaluate("getComputedStyle(document.querySelector('#visithint .vh-line2')).textWrap")
+        check(f'visit hint ({name}): text-wrap is balance', tw == 'balance', tw)
+        style = page.evaluate("""(() => { const el = document.querySelector('#visithint'); const cs = getComputedStyle(el);
+          return { color: cs.color, backgroundColor: cs.backgroundColor }; })()""")
+        fg = parse_css_color(style['color'])
+        bg = parse_css_color(style['backgroundColor'])
+        sky = (2, 3, 10, 1.0)
+        white = (255, 255, 255, 1.0)
+        on_sky = contrast_ratio(fg[:3], composite_over(bg, sky))
+        on_white = contrast_ratio(fg[:3], composite_over(bg, white))
+        check(f'visit hint ({name}): contrast vs the sky passes WCAG AA', on_sky >= 4.5, round(on_sky, 2))
+        check(f'visit hint ({name}): contrast vs a white star under the scrim passes WCAG AA', on_white >= 4.5, round(on_white, 2))
+        if name == '1280':
+            # stash the measured ratios for the report
+            visithint.ratios = {'sky': on_sky, 'white': on_white, 'fg': style['color'], 'bg': style['backgroundColor']}
+        check(f'visit hint ({name}): no "KJV" on the page', 'KJV' not in page.inner_text('body'))
+        page.screenshot(path=os.path.join(shot_dir, f'hint-{name}.png'))
+        check(f'visit hint ({name}): no console errors', not errors, errors[:3])
+        ctx.close()
+
+    # a star tap dismisses the hint for good
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html')
+    wait_ready(page)
+    page.wait_for_function("!document.querySelector('#visithint').hidden", timeout=5000)
+    # pick a star in the open sky, not under the header or footer
+    xy = page.evaluate("""(() => { const s = window.__sky; let best = 0, bestD = 1e9;
+      const cx = innerWidth / 2, cy = innerHeight / 2 + 40;
+      for (let k = 0; k < s.stats.stars; k++) {
+        const p = s.project(k);
+        if (p.x < 40 || p.x > innerWidth - 40 || p.y < 180 || p.y > innerHeight - 90) continue;
+        const d = Math.hypot(p.x - cx, p.y - cy);
+        if (d < bestD) { bestD = d; best = k; }
+      }
+      const p = s.project(best); return { k: best, x: p.x, y: p.y }; })()""")
+    page.mouse.click(xy['x'], xy['y'])
+    page.wait_for_function('window.__sky.selected >= 0', timeout=10000)
+    page.wait_for_timeout(200)
+    stored = page.evaluate("localStorage.getItem('sky.visithint')")
+    check('visit hint: a star tap hides it', page.evaluate("document.querySelector('#visithint').hidden") is True, stored)
+    check('visit hint: a star tap stores the dismissed flag', stored == 'used', stored)
+    page.reload()
+    wait_ready(page)
+    check('visit hint: stays hidden after reload once dismissed by a tap', page.evaluate("document.querySelector('#visithint').hidden") is True and page.evaluate("localStorage.getItem('sky.visithint')") == 'used')
+    check('visit hint: no console errors (tap dismiss)', not errors, errors[:3])
+    ctx.close()
+
+    # a search dismisses the hint for good (fresh storage)
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html')
+    wait_ready(page)
+    page.wait_for_function("!document.querySelector('#visithint').hidden", timeout=5000)
+    page.fill('#q', 'light'); page.press('#q', 'Enter')
+    page.wait_for_function('window.__sky.lit && window.__sky.lit.count > 0', timeout=20000)
+    page.wait_for_timeout(200)
+    stored = page.evaluate("localStorage.getItem('sky.visithint')")
+    check('visit hint: a search hides it', page.evaluate("document.querySelector('#visithint').hidden") is True, stored)
+    check('visit hint: a search stores the dismissed flag', stored == 'used', stored)
+    page.reload()
+    wait_ready(page)
+    check('visit hint: stays hidden after reload once dismissed by a search', page.evaluate("document.querySelector('#visithint').hidden") is True and page.evaluate("localStorage.getItem('sky.visithint')") == 'used')
+    check('visit hint: no console errors (search dismiss)', not errors, errors[:3])
+    ctx.close()
+
+    # arriving on a verse or a lit word does not show the hint, and does not spend the first visit
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html#John+3:16')
+    wait_ready(page)
+    page.wait_for_function('window.__sky.selected >= 0', timeout=15000)
+    check('visit hint: hidden when a deep-linked verse is already open', page.evaluate("document.querySelector('#visithint').hidden") is True)
+    check('visit hint: a deep link does not store the dismissed flag', page.evaluate("localStorage.getItem('sky.visithint')") is None)
+    ctx.close()
+    ctx, page, errors = new_page()
+    page.goto('http://127.0.0.1:8765/index.html?word=light')
+    wait_ready(page)
+    check('visit hint: hidden when a shared word is already lit', page.evaluate("document.querySelector('#visithint').hidden") is True)
+    check('visit hint: a word link does not store the dismissed flag', page.evaluate("localStorage.getItem('sky.visithint')") is None)
+    check('visit hint: no console errors (deep link)', not errors, errors[:3])
+    ctx.close()
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
@@ -800,6 +961,8 @@ try:
             title_home(b); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         if os.environ.get('CHAPTER_ONLY'):
             round6(b); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
+        if os.environ.get('VISITHINT_ONLY'):
+            visithint(b); print('\nALL PASS' if not fails else f'\n{fails} FAILED'); srv.terminate(); sys.exit(1 if fails else 0)
         # desktop
         ctx = b.new_context(viewport={'width': 1440, 'height': 900})
         page = ctx.new_page(); errors = []
@@ -913,6 +1076,7 @@ try:
         # round 6: Read full chapter
         round6(b)
         title_home(b)
+        visithint(b)
         b.close()
 finally:
     srv.terminate()
