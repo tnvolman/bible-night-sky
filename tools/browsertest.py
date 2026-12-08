@@ -947,6 +947,24 @@ def visithint(b, shot_dir=None):
     check('visit hint: no console errors (deep link)', not errors, errors[:3])
     ctx.close()
 
+    # the full opening plays with no skip (nothing marks it as played): the hint must still appear once the opening ends
+    for name, w, h, opts in (
+        ('1280', 1280, 800, {}),
+        ('390', 390, 844, dict(device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)),
+    ):
+        ctx, page, errors = new_page(w, h, scripts=(), **opts)
+        page.goto('http://127.0.0.1:8765/index.html')
+        page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
+        page.wait_for_function("document.body.dataset.titleFlight === 'done' && !document.querySelector('#loading')", timeout=60000)
+        page.wait_for_timeout(1500)
+        played = page.evaluate("sessionStorage.getItem('sky.opening')")
+        check(f'visit hint ({name}): the full opening played (not skipped)', played == 'played', played)
+        check(f'visit hint ({name}): shown after the full opening plays with no skip', shown(page), page.evaluate("localStorage.getItem('sky.visithint')"))
+        check(f'visit hint ({name}): exact copy after the full opening', copy_of(page) == [LINE1, LINE2] if shown(page) else False)
+        page.screenshot(path=os.path.join(shot_dir, f'hint-full-opening-{name}.png'))
+        check(f'visit hint ({name}): no console errors (full opening)', not errors, errors[:3])
+        ctx.close()
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)

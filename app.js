@@ -1415,6 +1415,7 @@ function settleTitle() {
       canvas.remove();
       ld.remove();
       titleZone = null;
+      showVisitHint();
     };
     finishFlight = finish;
 
