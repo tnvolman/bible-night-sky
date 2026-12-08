@@ -2,11 +2,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fromLibrary, hashQuery } from './door.js';
-import { chapterBounds, chapterTitle, nextChapter, nextInChapter, prevChapter } from './chapter.js';
-import { pickVoices } from './voices.js';
+import { chapterBounds, chapterTitle, nextChapter, prevChapter } from './chapter.js';
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
+import { AUDIO_BASE, chapterKey, chapterUrl, hasChapter, progressOf, clockText } from './audio.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -369,7 +369,7 @@ function announce(msg) { announcer.textContent = ''; setTimeout(() => { announce
 function clearSelection() {
   const hadFocus = panelEl.contains(document.activeElement) || (chapterOpen() && chapterEl.contains(document.activeElement));
   closeChapter({ restore: false });
-  selected = -1; panelEl.hidden = true; setOffset(false); stopSpeaking(); setGains();
+  selected = -1; panelEl.hidden = true; setOffset(false); stopChapterAudio(true); setGains();
   pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
   litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
   syncUrl();
@@ -407,7 +407,7 @@ function renderVerseText(k) {
 }
 function fillPanel(k) {
   renderVerseText(k);
-  $('#speak').disabled = !text;
+  syncChapterAudio(k);
   $('#vref').textContent = '— ' + refOf(k);
   const nb = neighbors(k);
   $('#linkhead').textContent = nb.length ? `Connected verses · ${nb.length}` : 'No strongly-voted cross-references';
@@ -422,7 +422,6 @@ function fillPanel(k) {
   }
 }
 function showPanel(k) {
-  if (!continuing) stopSpeaking(); // Read aloud walking a lit word keeps going
   if (panelEl.hidden) { const a = document.activeElement; opener = a && a !== document.body && !panelEl.contains(a) ? a : null; }
   panelEl.hidden = false;
   fillPanel(k);
@@ -484,10 +483,6 @@ function markCurrent(k) {
     if (on) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
   }
 }
-function markReading(k) {
-  if (!chapterBody) return;
-  for (const el of chapterBody.querySelectorAll('.cv-verse')) el.classList.toggle('is-reading', k >= 0 && +el.dataset.k === k);
-}
 function scrollToVerse(k, smooth) {
   const el = chapterBody?.querySelector(`.cv-verse[data-k="${k}"]`);
   if (!el) return;
@@ -499,6 +494,7 @@ function fillChapter(k, { keepScroll = false } = {}) {
   if (!b) return;
   const title = chapterTitle(b, refName);
   $('#cv-title').textContent = title;
+  syncChapterAudio(k);
   chapterEl.setAttribute('aria-label', title);
   const prev = prevChapter(k, chapterData()), next = nextChapter(k, chapterData());
   const prevBtn = $('#cv-prev'), nextBtn = $('#cv-next');
@@ -522,7 +518,7 @@ function fillChapter(k, { keepScroll = false } = {}) {
       const tx = document.createElement('span');
       tx.className = 'cv-text';
       tx.textContent = verseLine(i);
-      const go = () => { if (selected !== i) { continuing = walking; select(i, !chapterOpen()); continuing = walking; } markCurrent(i); };
+      const go = () => { if (selected !== i) select(i, !chapterOpen()); markCurrent(i); };
       num.onclick = go;
       tx.onclick = go;
       row.append(num, tx);
@@ -549,7 +545,6 @@ function openChapter() {
   }
   chapterEl.hidden = false;
   fillChapter(selected);
-  setSpeakLabel($('#speak').textContent, $('#speak').classList.contains('on'));
   const b = chapterBounds(selected, chapterData());
   announce(`${chapterTitle(b, refName)}. ${b.count} verses.`);
   chapterEl.focus({ preventScroll: true });
@@ -558,11 +553,9 @@ function openChapter() {
 function closeChapter({ restore = true } = {}) {
   if (!chapterEl || chapterEl.hidden) return;
   const had = chapterEl.contains(document.activeElement);
-  if (walking && chapterOpen()) stopSpeaking();
   chapterEl.hidden = true;
   chapterAt = -1;
   if (chapterBody) chapterBody.replaceChildren();
-  setSpeakLabel($('#speak').textContent, $('#speak').classList.contains('on'));
   const back = restore && had ? (shown(chapterOpener) ? chapterOpener : shown(chapterBtn) ? chapterBtn : null) : null;
   if (back) back.focus({ preventScroll: true });
   chapterOpener = null;
@@ -571,9 +564,7 @@ function goChapter(dir) {
   if (selected < 0) return;
   const k = dir < 0 ? prevChapter(selected, chapterData()) : nextChapter(selected, chapterData());
   if (k < 0) return;
-  const wasWalking = walking && chapterOpen();
-  if (wasWalking) stopSpeaking();
-  continuing = true; select(k, false); continuing = false;
+  select(k, false);
   fillChapter(k);
   announce(`${chapterTitle(chapterBounds(k, chapterData()), refName)}. ${verseLine(k)}`);
 }
@@ -582,9 +573,6 @@ chapterBtn.onclick = openChapter;
 $('#cv-close').onclick = () => closeChapter();
 $('#cv-prev').onclick = () => goChapter(-1);
 $('#cv-next').onclick = () => goChapter(1);
-$('#cv-speak').onclick = toggleSpeak;
-$('#cv-pause').onclick = () => { if (paused) resumeSpeaking(); else pauseSpeaking(); };
-$('#cv-stop').onclick = stopSpeaking;
 addEventListener('sky:verse', () => {
   if (!chapterOpen()) return;
   if (selected < 0) { closeChapter({ restore: false }); return; }
@@ -1010,85 +998,70 @@ addEventListener('keydown', (e) => {
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
 $('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); clearWord(); } });
 
-// ---------- read aloud ----------
-const synth = window.speechSynthesis;
-let voices = [];
-function loadVoices() {
-  if (!synth) return;
-  voices = pickVoices(synth.getVoices(), navigator.language || 'en-US');
-  const sel = $('#voice'); sel.replaceChildren();
-  for (const v of voices) { const o = document.createElement('option'); o.value = v.name; o.textContent = `${v.name} (${v.lang})`; sel.appendChild(o); }
-  const saved = localStorage.getItem('sky.voice');
-  if (saved && voices.some((v) => v.name === saved)) sel.value = saved;
-  sky.voices = voices.map((v) => v.name);
-}
-if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
-$('#voice').onchange = (e) => localStorage.setItem('sky.voice', e.target.value);
-// While a word is lit, Read aloud walks the lit verses: it reads one, flies to the next, and reads on until Stop.
-// While the chapter is open, it walks the chapter in order instead, from the highlighted verse.
-let walking = false, continuing = false, paused = false;
-function setSpeakLabel(label, on) {
-  for (const id of ['#speak', '#cv-speak']) {
-    const el = $(id); if (!el) continue;
-    el.textContent = label; el.classList.toggle('on', !!on);
+// ---------- recorded chapter audio ----------
+// One native <audio preload="none"> shared by the verse panel and the chapter sheet. The R2 manifest says
+// which chapters are recorded; if a chapter is missing, or the manifest did not load, the control stays hidden.
+const chapterAudioEl = $('#chapteraudio');
+const caudioEls = [...document.querySelectorAll('[data-caudio]')];
+let audioManifest = null, audioKey = null;
+fetch(`${AUDIO_BASE}/manifest.json`)
+  .then((r) => (r.ok ? r.json() : null))
+  .then((m) => { audioManifest = m; if (selected >= 0) syncChapterAudio(selected); })
+  .catch(() => { audioManifest = null; });
+
+function syncChapterAudio(k) {
+  if (!chapterAudioEl) return;
+  const b = k >= 0 ? chapterBounds(k, chapterData()) : null;
+  const key = b ? chapterKey(books[b.book].name, b.ch) : null;
+  const available = !!key && hasChapter(audioManifest, key);
+  if (audioKey && key !== audioKey) stopChapterAudio(true); // moved to another chapter
+  audioKey = available ? key : null;
+  const title = b ? chapterTitle(b, refName) : '';
+  for (const el of caudioEls) {
+    el.hidden = !available;
+    const btn = el.querySelector('.caudio-btn');
+    const playing = available && !chapterAudioEl.paused && !chapterAudioEl.ended && audioKey === key;
+    el.classList.toggle('is-playing', playing);
+    btn.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} chapter audio, ${title}`.replace(/, $/, ''));
   }
-  const showExtra = chapterOpen() && (walking || paused || !!(synth && (synth.speaking || synth.paused)));
-  const pauseBtn = $('#cv-pause'), stopBtn = $('#cv-stop');
-  if (pauseBtn) {
-    pauseBtn.hidden = !showExtra;
-    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+  paintChapterAudio();
+}
+function paintChapterAudio() {
+  if (!chapterAudioEl) return;
+  const dur = chapterAudioEl.duration, cur = chapterAudioEl.currentTime;
+  const pct = (progressOf(cur, dur) * 100).toFixed(2) + '%';
+  const label = dur > 0 && Number.isFinite(dur) ? `${clockText(cur)} / ${clockText(dur)}` : clockText(cur);
+  for (const el of caudioEls) {
+    el.querySelector('.caudio-fill').style.width = pct;
+    el.querySelector('.caudio-time').textContent = label;
   }
-  if (stopBtn) stopBtn.hidden = !showExtra;
 }
-function stopSpeaking() {
-  walking = false; paused = false;
-  synth?.cancel();
-  setSpeakLabel('▶ Read aloud', false);
-  if (chapterOpen()) markReading(-1);
+function stopChapterAudio(reset = false) {
+  if (!chapterAudioEl) return;
+  chapterAudioEl.pause();
+  if (reset) { try { chapterAudioEl.currentTime = 0; } catch { /* not loaded yet */ } }
 }
-function pauseSpeaking() {
-  if (!synth || paused || !(synth.speaking || walking)) return;
-  try { synth.pause(); } catch (e) { return; }
-  paused = true;
-  setSpeakLabel('▶ Read aloud', true);
+async function toggleChapterAudio() {
+  if (!chapterAudioEl || !audioKey || selected < 0) return;
+  if (!chapterAudioEl.paused) { chapterAudioEl.pause(); return; }
+  const url = chapterUrl(audioKey);
+  if (chapterAudioEl.getAttribute('src') !== url) chapterAudioEl.src = url;
+  try { await chapterAudioEl.play(); } catch (e) { sky.errors.push(String(e)); }
 }
-function resumeSpeaking() {
-  if (!synth || !paused) return;
-  try { synth.resume(); } catch (e) { paused = false; return; }
-  paused = false;
-  setSpeakLabel('■ Stop', true);
+for (const el of caudioEls) el.querySelector('.caudio-btn').addEventListener('click', toggleChapterAudio);
+if (chapterAudioEl) {
+  for (const ev of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'loadedmetadata']) {
+    chapterAudioEl.addEventListener(ev, () => {
+      const playing = !chapterAudioEl.paused && !chapterAudioEl.ended;
+      for (const el of caudioEls) {
+        el.classList.toggle('is-playing', playing);
+        const btn = el.querySelector('.caudio-btn');
+        btn.setAttribute('aria-label', btn.getAttribute('aria-label').replace(/^(Play|Pause)/, playing ? 'Pause' : 'Play'));
+      }
+      paintChapterAudio();
+    });
+  }
 }
-function speak(k) {
-  const b = refName(vBook[k]);
-  const u = new SpeechSynthesisUtterance(`${text[k]} … ${b}, chapter ${vCh[k]}, verse ${vVs[k]}.`);
-  const v = voices.find((x) => x.name === $('#voice').value) || voices[0];
-  if (v) { u.voice = v; u.lang = v.lang; }
-  u.rate = 0.93; u.pitch = 1.0;
-  u.onend = () => {
-    if (paused) return;
-    let next = -1;
-    if (walking && selected === k) {
-      if (chapterOpen()) next = nextInChapter(k, chapterData());
-      else if (lit) next = nextHit(lit.hits, k);
-    }
-    if (next < 0) { stopSpeaking(); return; }
-    continuing = true; select(next, !chapterOpen()); continuing = false;
-    speak(next);
-  };
-  u.onerror = () => { if (!paused) stopSpeaking(); };
-  setSpeakLabel('■ Stop', true);
-  if (chapterOpen()) markReading(k);
-  synth.speak(u);
-}
-function toggleSpeak() {
-  if (!synth) { setSpeakLabel('Read aloud is not supported here', false); return; }
-  if (paused) { resumeSpeaking(); return; }
-  if (synth.speaking || walking) { stopSpeaking(); return; }
-  if (selected < 0 || !text) return;
-  walking = chapterOpen() || !!lit;
-  speak(selected);
-}
-$('#speak').onclick = toggleSpeak;
 
 // ---------- loop ----------
 // Every frame is drawn while something moves (a drag or zoom easing out, a camera flight, the opening and
@@ -1162,8 +1135,6 @@ Object.defineProperties(sky, {
   litStars: { get: () => searchStars.geometry.attributes.position?.count || 0 },
   tonight: { get: () => tonightK },
   constellation: { get: () => savedStars.slice() },
-  speaking: { get: () => walking || !!synth?.speaking },
-  paused: { get: () => paused },
   chapter: { get: () => {
     if (!chapterOpen() || selected < 0) return null;
     const b = chapterBounds(selected, chapterData());

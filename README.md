@@ -7,9 +7,9 @@ Every verse of the King James Bible (1769) is a star. The 66 books lie along one
 - Drag to orbit, pinch or scroll to zoom, and tap a star to read it. Its connected verses light up, and tapping one of them flies you there.
 - Search for a reference (`John 3:16`, `1 Cor 13`, `Psalm 23`) or a word (`light`).
 - Light up a word: a word lights every verse that contains it, part of a word too, so `light` also lights "delight" and "lightning". Tap a word in an open verse to light it the same way. The word bar under the search box shows how many verses hold the word, where it appears from Genesis to Revelation (tap the strip to open the first lit verse in that book) and its first and last verse. List shows the lit verses, Share sends a link to the word, and × clears it.
-- While a word is lit, ‹ › step through the lit verses only, and Read aloud reads them one after another until you press Stop.
-- Read full chapter: with a verse open, open a scrollable view of the whole chapter. The open verse is highlighted. Tap a verse number to select that star. Prev and Next move by chapter (across books too). While the chapter is open, Read aloud reads the chapter in order and can be paused or stopped. Escape or × closes it.
-- Read aloud uses the device's own speech voices and picks the most natural one available. You can change the voice in the panel. On iPhone, websites can only use the standard voices; Premium voices work with Speak Screen (swipe down with two fingers).
+- While a word is lit, ‹ › step through the lit verses only.
+- Read full chapter: with a verse open, open a scrollable view of the whole chapter. The open verse is highlighted. Tap a verse number to select that star. Prev and Next move by chapter (across books too). Escape or × closes it.
+- Chapter audio: wherever a verse or chapter is open, a quiet, centered play/pause control plays that whole chapter in the recorded Heart voice, with a progress line. The recordings are public-domain King James chapters stored in a Cloudflare R2 bucket. If a chapter has no recording, the control stays hidden.
 - Deep links work too, for example `index.html#John+3:16` for a verse, `index.html?word=light` for a lit word, or `index.html?word=lamp#Psalm+119:105` for both. Like a verse link, a word link opens without the title opening.
 - Keyboard: Tab reaches every control and connected verse; Enter or Space opens one. List opens the lit verses with the focus on the first one. Escape closes the list or a verse.
 - Verse of the night: one well-loved verse glows a little brighter each night, the same one for everyone on the same local date, drawn from 365 popular verses (OpenBible.info memory verses, CC BY). A centered “Tonight's verse” line opens it.
@@ -35,7 +35,7 @@ To rebuild the data, run `python3 tools/preprocess.py`. It reads its inputs from
     node tools/doortest.mjs        # the Library door links
     node tools/wordtest.mjs        # light up a word: matching, walking, marks, word links
     node tools/chaptertest.mjs     # full chapter: bounds, titles, previous and next across books
-    node tools/voicetest.mjs      # Read aloud voice picker: hide novelty voices, drop duplicate names; honest iPhone hint
+    node tools/audiotest.mjs      # recorded chapter audio: bucket keys, manifest check, progress and time
     node tools/nighttest.mjs      # tonight's verse: 365 loved verses, date seed, citation form
     node tools/constellationtest.mjs # my constellation: save, order, clear
     node tools/sharetest.mjs      # share card: Open Graph and Twitter tags, 1200×630 image

@@ -103,7 +103,7 @@ def round1_phone(b, name, w, h, inset_top, inset_bottom):
     page.wait_for_function('!window.__sky.flying', timeout=10000); page.wait_for_timeout(500)
     gap = page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('#vtext')); return document.querySelector('#close').getBoundingClientRect().left - Math.max(...[...r.getClientRects()].map(x => x.right)); })()")
     check(f'{name}: close button clear of the verse text', gap > 0, round(gap, 1))
-    targets = [('×', '#close'), ('‹', '#prev'), ('›', '#next'), ('Voice', '#voicebox summary')]
+    targets = [('×', '#close'), ('‹', '#prev'), ('›', '#next')]
     if library_links(page):
         targets.insert(1, ('Library', '#door'))
     else:
@@ -150,11 +150,11 @@ def round2(b):
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
     check('sky draws before the verse text arrives', page.evaluate('window.__sky.textLoaded') is False)
     k = page.evaluate("window.__sky.parseRef('Psalm 8:3')"); page.evaluate(f'window.__sky.select({k})')
-    early = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#vref').textContent, document.querySelector('#speak').disabled, document.querySelectorAll('#links .link').length]")
-    check('verse opened early says "Loading verse…"', early[0] == 'Loading verse…' and early[1] == '— Psalm 8:3' and early[2] is True and early[3] > 0, early)
+    early = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#vref').textContent, document.querySelectorAll('#links .link').length]")
+    check('verse opened early says "Loading verse…"', early[0] == 'Loading verse…' and early[1] == '— Psalm 8:3' and early[2] > 0, early)
     page.wait_for_function('window.__sky.textLoaded', timeout=60000); page.wait_for_timeout(300)
-    filled = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#speak').disabled, document.querySelector('#links .link span') !== null, document.querySelector('#panel').hidden]")
-    check('verse fills in when the text arrives', filled[0].startswith('When I consider thy heavens') and filled[1] is False and filled[2] and filled[3] is False, filled[0][:40])
+    filled = page.evaluate("[document.querySelector('#vtext').textContent, document.querySelector('#links .link span') !== null, document.querySelector('#panel').hidden]")
+    check('verse fills in when the text arrives', filled[0].startswith('When I consider thy heavens') and filled[1] and filled[2] is False, filled[0][:40])
     check('no console errors (verse text loading late)', not errors, errors[:3])
     # A word typed before the text arrives waits for it. Since Dec 3, 2026 (round 4) a typed word lights the
     # sky and its list opens from the word bar, so this runs on a page of its own, with no verse open.
@@ -238,29 +238,11 @@ def round2(b):
     check('no console errors (idle redraw)', not errors, errors[:3])
     ctx.close()
 
-# Round 4 helpers. A stand-in for the device's speech: it records what is read, and the test ends each verse.
-FAKE_SPEECH = """(() => { let cur = null; window.__said = [];
-  const synth = { speaking: false, pending: false, paused: false, getVoices: () => [], addEventListener() {}, removeEventListener() {},
-    speak(u) { window.__said.push(u.text); cur = u; this.speaking = true; this.paused = false; },
-    pause() { if (this.speaking) this.paused = true; },
-    resume() { if (this.speaking) this.paused = false; },
-    cancel() { const u = cur; cur = null; this.speaking = false; this.paused = false; if (u && u.onerror) u.onerror({ error: 'interrupted' }); } };
-  window.__endVerse = () => { const u = cur; cur = null; synth.speaking = false; if (u && u.onend) u.onend({}); };
-  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
-  window.SpeechSynthesisUtterance = function (text) { this.text = text; }; })()"""
 # A phone's share sheet, recorded.
 SHARE_SHEET = "(() => { window.__shared = []; Object.defineProperty(navigator, 'share', { value: (d) => { window.__shared.push(d); return Promise.resolve(); }, configurable: true }); })()"
 # No share sheet (most desktop browsers): the link is copied instead, recorded.
 NO_SHARE_SHEET = """(() => { try { delete Navigator.prototype.share; } catch (e) {} window.__copied = [];
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } }, configurable: true }); })()"""
-# Michael's iPhone list: Samantha twice, plus novelty voices that should be hidden.
-IPHONE_VOICES = """(() => { const list = [
-  { name: 'Bad News', lang: 'en-US', localService: true }, { name: 'Bahh', lang: 'en-US', localService: true },
-  { name: 'Bells', lang: 'en-US', localService: true }, { name: 'Boing', lang: 'en-US', localService: true },
-  { name: 'Samantha', lang: 'en-US', localService: true }, { name: 'Samantha', lang: 'en-US', localService: true },
-  { name: 'Siri Female', lang: 'en-US', localService: true }, { name: 'Google US English', lang: 'en-US', localService: false }
-]; const apply = () => { if (window.speechSynthesis) window.speechSynthesis.getVoices = () => list; };
-apply(); addEventListener('DOMContentLoaded', apply); })()"""
 OPENING_PLAYED = "try { sessionStorage.setItem('sky.opening', 'played'); } catch (e) {}"
 # The middle of the first place a word appears in the open verse.
 WORD_POINT = """(w) => { const walker = document.createTreeWalker(document.querySelector('#vtext'), NodeFilter.SHOW_TEXT);
@@ -281,7 +263,7 @@ def library_links(page):
 
 def round4(b):
     """Dec 3, 2026, round 4: Light up a word. A word lights every verse that holds it, part of a word too ("light" also
-    lights "delight"). Tap a word in a verse to light it; ‹ › and Read aloud walk the lit verses; the word bar shows where
+    lights "delight"). Tap a word in a verse to light it; ‹ › step through the lit verses; the word bar shows where
     the word appears from Genesis to Revelation and its first and last verse; Share gives a ?word= link that skips the
     opening, like a verse link (Michael, Dec 3, 2026: "Part of the word as well. Yes")."""
     base = 'http://127.0.0.1:8765/index.html'
@@ -316,7 +298,7 @@ def round4(b):
     os.makedirs(shots, exist_ok=True); print('INFO  round 4 screenshots:', shots)
 
     # iPhone SE: type a word
-    ctx, page, errors = new_page(scripts=(OPENING_PLAYED, FAKE_SPEECH, SHARE_SHEET))
+    ctx, page, errors = new_page(scripts=(OPENING_PLAYED, SHARE_SHEET))
     page.goto(base); ready(page)
     type_word(page, 'light')
     lit = page.evaluate('window.__sky.lit')
@@ -372,24 +354,8 @@ def round4(b):
     page.click('#prev', force=True); page.wait_for_timeout(250)
     check('at the first lit verse, ‹ stays and says so', dis == 'true' and page.evaluate('window.__sky.selected') == hits[0] and page.inner_text('#announce') == 'That was the first verse with “lamp”.', page.inner_text('#announce'))
 
-    # Read aloud walks the lit verses
-    page.click('#speak'); page.wait_for_timeout(100)
-    said = page.evaluate('window.__said')
-    page.evaluate('window.__endVerse()'); settle(page)
-    a = page.evaluate("[window.__sky.selected, window.__said.length, window.__sky.speaking, document.querySelector('#speak').textContent]")
-    check('Read aloud reads a lit verse, flies to the next and reads on', len(said) == 1 and 'chapter 15, verse 17' in said[0] and a == [hits[1], 2, True, '■ Stop'], [said[-1][-40:] if said else None] + a)
-    page.evaluate('window.__endVerse()'); settle(page)
-    check('…and on to the next lit verse', page.evaluate('[window.__sky.selected, window.__said.length]') == [hits[2], 3])
-    page.click('#speak'); page.wait_for_timeout(100)
-    stopped = page.evaluate("[window.__sky.speaking, document.querySelector('#speak').textContent]")
-    page.evaluate('window.__endVerse()'); page.wait_for_timeout(200)
-    check('Stop ends the walk', stopped == [False, '▶ Read aloud'] and page.evaluate('[window.__sky.selected, window.__said.length]') == [hits[2], 3], stopped)
-    page.click('#speak'); page.wait_for_timeout(100); page.click('#next'); settle(page)
-    check('› during Read aloud stops it', page.evaluate('[window.__sky.speaking, window.__sky.selected]') == [False, hits[3]])
+    # The removed Read aloud walk used to leave the last lit verse open; open it here so Share is checked the same way.
     page.evaluate(f'window.__sky.select({hits[-1]})'); settle(page)
-    page.click('#speak'); page.wait_for_timeout(100); page.evaluate('window.__endVerse()'); page.wait_for_timeout(250)
-    check('Read aloud stops after the last lit verse', page.evaluate('[window.__sky.selected, window.__sky.speaking]') == [hits[-1], False])
-
     # Share: the phone's share sheet gets the word link, with the open verse
     page.click('#wb-share'); page.wait_for_timeout(200)
     shared = page.evaluate('window.__shared')
@@ -431,8 +397,6 @@ def round4(b):
     page.click('#wb-clear'); page.wait_for_timeout(250)
     st = page.evaluate(f"[window.__sky.lit, window.__sky.litStars, document.querySelector('#wordbar').hidden, location.search, document.querySelector('#q').value, document.activeElement.id, {MARKED}.length, window.__sky.selected >= 0]")
     check('× clears the lit word, the verse stays open', st[:5] == [None, 0, True, '', ''] and st[5] != 'q' and st[6] == 0 and st[7] is True, st)
-    page.click('#speak'); page.wait_for_timeout(100); sel = page.evaluate('window.__sky.selected'); page.evaluate('window.__endVerse()'); page.wait_for_timeout(250)
-    check('with no word lit, Read aloud reads the one verse', page.evaluate('[window.__sky.selected, window.__sky.speaking]') == [sel, False])
 
     # messages, a straight apostrophe, a phrase
     page.fill('#q', 'a'); page.press('#q', 'Enter'); page.wait_for_timeout(200)
@@ -665,8 +629,9 @@ def title_home(b):
 def round6(b):
     """Dec 3, 2026: Read full chapter. With a verse open, a button opens a scrollable view of the whole
     chapter, highlights the open verse, steps to the neighbouring chapter (across books too), and Escape
-    or × closes it. While it is open, Read aloud walks the chapter in order (Michael, Dec 3, 2026:
-    "Wondering if we could add a 'read the full chapter' option")."""
+    or × closes it (Michael, Dec 3, 2026:
+    "Wondering if we could add a 'read the full chapter' option"). The recorded Heart voice player in the
+    chapter sheet is checked by tools/chapteraudiotest.py."""
     base = 'http://127.0.0.1:8765/index.html'
     john316 = None
     for i, book in enumerate(BOOKS):
@@ -695,12 +660,9 @@ def round6(b):
             hidden: document.querySelector('#chapter').hidden,
             sel: window.__sky.selected, sky: window.__sky.chapter }; }""")
     # desktop: open John 3, highlight 16, Escape closes the chapter but leaves the verse
-    ctx, page, errors = new_page(phone=False, w=1280, h=800, scripts=(OPENING_PLAYED, IPHONE_VOICES))
+    ctx, page, errors = new_page(phone=False, w=1280, h=800, scripts=(OPENING_PLAYED,))
     btn = page.locator('#chapterbtn')
     check('chapter: Read full chapter is on the open verse', btn.is_visible() and btn.inner_text().strip() == 'Read full chapter')
-    voices = page.evaluate('window.__sky.voices || []')
-    opts = page.evaluate("[...document.querySelectorAll('#voice option')].map((o) => o.value)")
-    check('chapter: voice picker hides novelty voices and keeps one Samantha', voices == opts and voices.count('Samantha') == 1 and 'Siri Female' in voices and not any(n in voices for n in ('Bad News', 'Bahh', 'Bells', 'Boing')), voices)
 
     check('chapter: the sheet starts closed', page.evaluate("document.querySelector('#chapter').hidden") is True)
     page.click('#chapterbtn')
@@ -756,30 +718,17 @@ def round6(b):
     check('chapter: no console errors (desktop)', not errors, errors[:3])
     ctx.close()
 
-    # phone: touch targets, highlight, read aloud walks the chapter, pause and stop
-    ctx, page, errors = new_page(phone=True, w=393, h=852, scripts=(OPENING_PLAYED, FAKE_SPEECH))
+    # phone: touch targets, highlight
+    ctx, page, errors = new_page(phone=True, w=393, h=852, scripts=(OPENING_PLAYED,))
     tw, th = page.evaluate(TOUCH, '#chapterbtn')
     check('chapter (phone): Read full chapter touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
     page.click('#chapterbtn'); page.wait_for_timeout(400)
     st = ch(page)
     check('chapter (phone): John 3 opens with 3:16 in view', st and st['title'] == 'John 3' and st['count'] == 36 and st['num'] == '16' and st['inView'], st)
-    for label, sel in [('Prev', '#cv-prev'), ('Next', '#cv-next'), ('Close', '#cv-close'), ('Read aloud', '#cv-speak'), ('verse 16', '.cv-verse.is-current .cv-num')]:
+    page.wait_for_function("!document.querySelector('#chapter [data-caudio]').hidden", timeout=20000)  # wait for the R2 manifest, which lists John 3
+    for label, sel in [('Prev', '#cv-prev'), ('Next', '#cv-next'), ('Close', '#cv-close'), ('chapter audio', '#chapter [data-caudio] .caudio-btn'), ('verse 16', '.cv-verse.is-current .cv-num')]:
         tw, th = page.evaluate(TOUCH, sel)
         check(f'chapter (phone): {label} touch area at least 44×44', tw >= 44 and th >= 44, f'{tw}×{th}')
-    # Read aloud from 3:16 walks 16, then 17
-    page.click('#cv-speak'); page.wait_for_timeout(150)
-    said = page.evaluate('window.__said')
-    check('chapter (phone): Read aloud starts on the open verse', bool(said) and 'chapter 3, verse 16' in said[-1], said[-1][-50:] if said else None)
-    check('chapter (phone): the verse being read is marked', page.evaluate("document.querySelector('.cv-verse.is-reading .cv-num')?.textContent") == '16')
-    page.click('#cv-pause'); page.wait_for_timeout(100)
-    check('chapter (phone): Pause pauses the reading', page.evaluate('[window.__sky.paused, window.__sky.speaking, document.querySelector("#cv-pause").textContent]') == [True, True, '▶ Resume'])
-    page.click('#cv-pause'); page.wait_for_timeout(100)
-    check('chapter (phone): Resume continues', page.evaluate('[window.__sky.paused, window.__sky.speaking]') == [False, True])
-    page.evaluate('window.__endVerse()'); page.wait_for_timeout(300)
-    check('chapter (phone): after a verse it reads the next in the chapter',
-          page.evaluate("[window.__sky.refOf(window.__sky.selected), window.__said.length, document.querySelector('.cv-verse.is-current .cv-num').textContent]") == ['John 3:17', 2, '17'])
-    page.click('#cv-stop'); page.wait_for_timeout(150)
-    check('chapter (phone): Stop ends the reading', page.evaluate("[window.__sky.speaking, document.querySelector('#cv-speak').textContent]") == [False, '▶ Read aloud'])
     page.locator('#cv-close').click(); page.wait_for_timeout(200)
     check('chapter (phone): × closes the chapter and leaves the verse',
           page.evaluate("document.querySelector('#chapter').hidden && !document.querySelector('#panel').hidden && window.__sky.selected >= 0"))
@@ -866,7 +815,6 @@ try:
         page.click('#wb-list'); page.wait_for_timeout(200)
         meta = page.inner_text('#results .meta'); check('word search lists matches', meta == '“light” shines in 414 verses · showing the first 80', meta)
         page.click('#wb-list')
-        voices = page.evaluate('window.__sky.voices || []'); print('INFO  voices in headless Chromium:', len(voices), voices[:5])
         page.goto('http://127.0.0.1:8765/index.html#%E0%A4%A'); page.reload()
         page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000); page.wait_for_timeout(1500)
         check('malformed hash is ignored without errors', page.evaluate('window.__sky.selected') == -1 and page.locator('#door').get_attribute('href') == 'https://tnvolman-logos.vercel.app/?from=sky')
