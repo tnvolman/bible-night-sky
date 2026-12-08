@@ -2,8 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { fromLibrary, hashQuery } from './door.js';
-import { chapterBounds, chapterTitle, nextChapter, nextInChapter, prevChapter } from './chapter.js';
-import { pickVoices } from './voices.js';
+import { chapterBounds, chapterTitle, nextChapter, prevChapter } from './chapter.js';
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
@@ -370,7 +369,7 @@ function announce(msg) { announcer.textContent = ''; setTimeout(() => { announce
 function clearSelection() {
   const hadFocus = panelEl.contains(document.activeElement) || (chapterOpen() && chapterEl.contains(document.activeElement));
   closeChapter({ restore: false });
-  selected = -1; panelEl.hidden = true; setOffset(false); stopSpeaking(); stopChapterAudio(true); setGains();
+  selected = -1; panelEl.hidden = true; setOffset(false); stopChapterAudio(true); setGains();
   pathLines.geometry.dispose(); pathLines.geometry = new THREE.BufferGeometry();
   litStars.geometry.dispose(); litStars.geometry = new THREE.BufferGeometry();
   syncUrl();
@@ -409,7 +408,6 @@ function renderVerseText(k) {
 function fillPanel(k) {
   renderVerseText(k);
   syncChapterAudio(k);
-  $('#speak').disabled = !text;
   $('#vref').textContent = '— ' + refOf(k);
   const nb = neighbors(k);
   $('#linkhead').textContent = nb.length ? `Connected verses · ${nb.length}` : 'No strongly-voted cross-references';
@@ -424,7 +422,6 @@ function fillPanel(k) {
   }
 }
 function showPanel(k) {
-  if (!continuing) stopSpeaking(); // Read aloud walking a lit word keeps going
   if (panelEl.hidden) { const a = document.activeElement; opener = a && a !== document.body && !panelEl.contains(a) ? a : null; }
   panelEl.hidden = false;
   fillPanel(k);
@@ -486,10 +483,6 @@ function markCurrent(k) {
     if (on) el.setAttribute('aria-current', 'true'); else el.removeAttribute('aria-current');
   }
 }
-function markReading(k) {
-  if (!chapterBody) return;
-  for (const el of chapterBody.querySelectorAll('.cv-verse')) el.classList.toggle('is-reading', k >= 0 && +el.dataset.k === k);
-}
 function scrollToVerse(k, smooth) {
   const el = chapterBody?.querySelector(`.cv-verse[data-k="${k}"]`);
   if (!el) return;
@@ -525,7 +518,7 @@ function fillChapter(k, { keepScroll = false } = {}) {
       const tx = document.createElement('span');
       tx.className = 'cv-text';
       tx.textContent = verseLine(i);
-      const go = () => { if (selected !== i) { continuing = walking; select(i, !chapterOpen()); continuing = walking; } markCurrent(i); };
+      const go = () => { if (selected !== i) select(i, !chapterOpen()); markCurrent(i); };
       num.onclick = go;
       tx.onclick = go;
       row.append(num, tx);
@@ -552,7 +545,6 @@ function openChapter() {
   }
   chapterEl.hidden = false;
   fillChapter(selected);
-  setSpeakLabel($('#speak').textContent, $('#speak').classList.contains('on'));
   const b = chapterBounds(selected, chapterData());
   announce(`${chapterTitle(b, refName)}. ${b.count} verses.`);
   chapterEl.focus({ preventScroll: true });
@@ -561,11 +553,9 @@ function openChapter() {
 function closeChapter({ restore = true } = {}) {
   if (!chapterEl || chapterEl.hidden) return;
   const had = chapterEl.contains(document.activeElement);
-  if (walking && chapterOpen()) stopSpeaking();
   chapterEl.hidden = true;
   chapterAt = -1;
   if (chapterBody) chapterBody.replaceChildren();
-  setSpeakLabel($('#speak').textContent, $('#speak').classList.contains('on'));
   const back = restore && had ? (shown(chapterOpener) ? chapterOpener : shown(chapterBtn) ? chapterBtn : null) : null;
   if (back) back.focus({ preventScroll: true });
   chapterOpener = null;
@@ -574,9 +564,7 @@ function goChapter(dir) {
   if (selected < 0) return;
   const k = dir < 0 ? prevChapter(selected, chapterData()) : nextChapter(selected, chapterData());
   if (k < 0) return;
-  const wasWalking = walking && chapterOpen();
-  if (wasWalking) stopSpeaking();
-  continuing = true; select(k, false); continuing = false;
+  select(k, false);
   fillChapter(k);
   announce(`${chapterTitle(chapterBounds(k, chapterData()), refName)}. ${verseLine(k)}`);
 }
@@ -585,9 +573,6 @@ chapterBtn.onclick = openChapter;
 $('#cv-close').onclick = () => closeChapter();
 $('#cv-prev').onclick = () => goChapter(-1);
 $('#cv-next').onclick = () => goChapter(1);
-$('#cv-speak').onclick = toggleSpeak;
-$('#cv-pause').onclick = () => { if (paused) resumeSpeaking(); else pauseSpeaking(); };
-$('#cv-stop').onclick = stopSpeaking;
 addEventListener('sky:verse', () => {
   if (!chapterOpen()) return;
   if (selected < 0) { closeChapter({ restore: false }); return; }
@@ -1013,87 +998,6 @@ addEventListener('keydown', (e) => {
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
 $('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); clearWord(); } });
 
-// ---------- read aloud ----------
-const synth = window.speechSynthesis;
-let voices = [];
-function loadVoices() {
-  if (!synth) return;
-  voices = pickVoices(synth.getVoices(), navigator.language || 'en-US');
-  const sel = $('#voice'); sel.replaceChildren();
-  for (const v of voices) { const o = document.createElement('option'); o.value = v.name; o.textContent = `${v.name} (${v.lang})`; sel.appendChild(o); }
-  const saved = localStorage.getItem('sky.voice');
-  if (saved && voices.some((v) => v.name === saved)) sel.value = saved;
-  sky.voices = voices.map((v) => v.name);
-}
-if (synth) { loadVoices(); synth.addEventListener?.('voiceschanged', loadVoices); }
-$('#voice').onchange = (e) => localStorage.setItem('sky.voice', e.target.value);
-// While a word is lit, Read aloud walks the lit verses: it reads one, flies to the next, and reads on until Stop.
-// While the chapter is open, it walks the chapter in order instead, from the highlighted verse.
-let walking = false, continuing = false, paused = false;
-function setSpeakLabel(label, on) {
-  for (const id of ['#speak', '#cv-speak']) {
-    const el = $(id); if (!el) continue;
-    el.textContent = label; el.classList.toggle('on', !!on);
-  }
-  const showExtra = chapterOpen() && (walking || paused || !!(synth && (synth.speaking || synth.paused)));
-  const pauseBtn = $('#cv-pause'), stopBtn = $('#cv-stop');
-  if (pauseBtn) {
-    pauseBtn.hidden = !showExtra;
-    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
-  }
-  if (stopBtn) stopBtn.hidden = !showExtra;
-}
-function stopSpeaking() {
-  walking = false; paused = false;
-  synth?.cancel();
-  setSpeakLabel('▶ Read aloud', false);
-  if (chapterOpen()) markReading(-1);
-}
-function pauseSpeaking() {
-  if (!synth || paused || !(synth.speaking || walking)) return;
-  try { synth.pause(); } catch (e) { return; }
-  paused = true;
-  setSpeakLabel('▶ Read aloud', true);
-}
-function resumeSpeaking() {
-  if (!synth || !paused) return;
-  try { synth.resume(); } catch (e) { paused = false; return; }
-  paused = false;
-  setSpeakLabel('■ Stop', true);
-}
-function speak(k) {
-  const b = refName(vBook[k]);
-  const u = new SpeechSynthesisUtterance(`${text[k]} … ${b}, chapter ${vCh[k]}, verse ${vVs[k]}.`);
-  const v = voices.find((x) => x.name === $('#voice').value) || voices[0];
-  if (v) { u.voice = v; u.lang = v.lang; }
-  u.rate = 0.93; u.pitch = 1.0;
-  u.onend = () => {
-    if (paused) return;
-    let next = -1;
-    if (walking && selected === k) {
-      if (chapterOpen()) next = nextInChapter(k, chapterData());
-      else if (lit) next = nextHit(lit.hits, k);
-    }
-    if (next < 0) { stopSpeaking(); return; }
-    continuing = true; select(next, !chapterOpen()); continuing = false;
-    speak(next);
-  };
-  u.onerror = () => { if (!paused) stopSpeaking(); };
-  setSpeakLabel('■ Stop', true);
-  if (chapterOpen()) markReading(k);
-  synth.speak(u);
-}
-function toggleSpeak() {
-  if (!synth) { setSpeakLabel('Read aloud is not supported here', false); return; }
-  if (paused) { resumeSpeaking(); return; }
-  if (synth.speaking || walking) { stopSpeaking(); return; }
-  if (selected < 0 || !text) return;
-  walking = chapterOpen() || !!lit;
-  stopChapterAudio(false);
-  speak(selected);
-}
-$('#speak').onclick = toggleSpeak;
-
 // ---------- recorded chapter audio ----------
 // One native <audio preload="none"> shared by the verse panel and the chapter sheet. The R2 manifest says
 // which chapters are recorded; if a chapter is missing, or the manifest did not load, the control stays hidden.
@@ -1140,7 +1044,6 @@ function stopChapterAudio(reset = false) {
 async function toggleChapterAudio() {
   if (!chapterAudioEl || !audioKey || selected < 0) return;
   if (!chapterAudioEl.paused) { chapterAudioEl.pause(); return; }
-  stopSpeaking(); // the recorded chapter and the device voice should not talk over each other
   const url = chapterUrl(audioKey);
   if (chapterAudioEl.getAttribute('src') !== url) chapterAudioEl.src = url;
   try { await chapterAudioEl.play(); } catch (e) { sky.errors.push(String(e)); }
@@ -1232,8 +1135,6 @@ Object.defineProperties(sky, {
   litStars: { get: () => searchStars.geometry.attributes.position?.count || 0 },
   tonight: { get: () => tonightK },
   constellation: { get: () => savedStars.slice() },
-  speaking: { get: () => walking || !!synth?.speaking },
-  paused: { get: () => paused },
   chapter: { get: () => {
     if (!chapterOpen() || selected < 0) return null;
     const b = chapterBounds(selected, chapterData());

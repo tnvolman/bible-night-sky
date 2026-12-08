@@ -91,17 +91,11 @@
   </div>
   <p id="taphint" hidden></p>
   <div class="row">
-    <button id="speak">▶ Read aloud</button>
     <button id="prev" aria-label="Previous verse">‹</button>
     <button id="next" aria-label="Next verse">›</button>
   </div>
   <div id="linkhead"></div>
   <ul id="links"></ul>
-  <details id="voicebox">
-    <summary>Voice</summary>
-    <select id="voice"></select>
-    <p class="hint">On iPhone, websites can only use the standard voices. For Premium voices, use Speak Screen: swipe down with two fingers.</p>
-  </details>
   <p id="halllink"><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Return to the Library</a></p>
 </aside>
 
@@ -114,11 +108,6 @@
       <button type="button" id="cv-next">Next</button>
       <button type="button" id="cv-close" aria-label="Close the chapter">×</button>
     </header>
-    <div class="cv-tools">
-      <button type="button" id="cv-speak">▶ Read aloud</button>
-      <button type="button" id="cv-pause" hidden>⏸ Pause</button>
-      <button type="button" id="cv-stop" hidden>■ Stop</button>
-    </div>
     <div class="caudio caudio-chapter" data-caudio hidden>
       <button type="button" class="caudio-btn" aria-label="Play chapter audio"><svg class="caudio-play" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1 1.2v11.6L11 7Z" fill="currentColor"/></svg><svg class="caudio-pause" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1.5 1h3v12h-3zM7.5 1h3v12h-3z" fill="currentColor"/></svg></button>
       <div class="caudio-track" aria-hidden="true"><div class="caudio-fill"></div></div>
