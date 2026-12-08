@@ -914,6 +914,71 @@ def visithint(b, shot_dir=None):
         check(f'visit hint ({name}): no console errors (full opening)', not errors, errors[:3])
         ctx.close()
 
+def search_clear(b):
+    """The x inside the right end of the search box: only while there is text; a tap clears the text, the lit
+    stars and the results, and keeps focus in the box; 44 px touch target on phones."""
+    st = """() => { const q = document.querySelector('#q'), b = document.querySelector('#q-clear');
+      const r = b.getBoundingClientRect(), i = q.getBoundingClientRect();
+      return { q: q.value, shown: !b.hidden && b.getClientRects().length > 0, active: document.activeElement.id,
+               lit: window.__sky.lit ? window.__sky.lit.word : null, litStars: window.__sky.litStars || 0,
+               resultsHidden: document.querySelector('#results').hidden, wordbarHidden: document.querySelector('#wordbar').hidden,
+               w: Math.round(r.width), h: Math.round(r.height), insideRight: Math.round(i.right - r.right),
+               label: b.getAttribute('aria-label'), type: b.type }; }"""
+    for name, vp, mob in [('desktop', {'width': 1280, 'height': 800}, False), ('mobile', {'width': 390, 'height': 844}, True)]:
+        kw = dict(viewport=vp)
+        if mob:
+            kw.update(device_scale_factor=2, is_mobile=True, has_touch=True)
+        ctx = b.new_context(**kw)
+        page = ctx.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto('http://127.0.0.1:8765/index.html')
+        page.wait_for_function('window.__sky && window.__sky.ready', timeout=90000)
+        page.mouse.click(vp['width'] / 2, vp['height'] * 0.8)
+        page.wait_for_timeout(800)
+        s0 = page.evaluate(st)
+        check(f'{name} search x: hidden while the box is empty', not s0['shown'], s0)
+        check(f'{name} search x: aria-label "Clear search", type button', s0['label'] == 'Clear search' and s0['type'] == 'button', (s0['label'], s0['type']))
+        (page.tap if mob else page.click)('#q')
+        page.keyboard.type('light', delay=30)
+        page.wait_for_timeout(300)
+        s1 = page.evaluate(st)
+        check(f'{name} search x: appears once there is text, inside the right end of the box', s1['shown'] and s1['insideRight'] >= -1 and s1['insideRight'] <= 8, s1)
+        if mob:
+            check(f'{name} search x: 44 px touch target', s1['w'] >= 44 and s1['h'] >= 44, (s1['w'], s1['h']))
+        page.keyboard.press('Enter')
+        page.wait_for_function('window.__sky.lit && window.__sky.litStars > 0', timeout=30000)
+        page.wait_for_timeout(800)
+        s2 = page.evaluate(st)
+        check(f'{name} search x: word search lit the stars', s2['lit'] == 'light' and s2['litStars'] == 414 and not s2['wordbarHidden'], s2)
+        (page.tap if mob else page.click)('#q-clear')
+        page.wait_for_timeout(800)
+        s3 = page.evaluate(st)
+        check(f'{name} search x: tap clears the text', s3['q'] == '', s3['q'])
+        check(f'{name} search x: tap clears the lit stars and the word bar', s3['lit'] is None and s3['litStars'] == 0 and s3['wordbarHidden'], s3)
+        check(f'{name} search x: tap closes the results', s3['resultsHidden'], s3)
+        check(f'{name} search x: focus stays in the search box', s3['active'] == 'q', s3['active'])
+        check(f'{name} search x: hidden again after clearing', not s3['shown'], s3)
+        # a reference typed but not searched, then cleared
+        page.keyboard.type('John 3:16', delay=20)
+        page.wait_for_timeout(300)
+        check(f'{name} search x: appears for a typed reference', page.evaluate(st)['shown'])
+        (page.tap if mob else page.click)('#q-clear')
+        page.wait_for_timeout(300)
+        s4 = page.evaluate(st)
+        check(f'{name} search x: clears a typed reference and keeps focus', s4['q'] == '' and s4['active'] == 'q' and not s4['shown'], s4)
+        # keyboard: Tab to the x and Enter
+        page.keyboard.type('love', delay=20)
+        page.wait_for_timeout(200)
+        page.focus('#q-clear')
+        page.keyboard.press('Enter')
+        page.wait_for_timeout(300)
+        s5 = page.evaluate(st)
+        check(f'{name} search x: Enter on the focused x clears the text', s5['q'] == '' and not s5['shown'], s5)
+        check(f'{name} search x: no page errors', not errors, errors[:3])
+        ctx.close()
+
+
 def run(page, errors):
     page.goto('http://127.0.0.1:8765/index.html')
     page.wait_for_function('window.__sky && window.__sky.ready', timeout=60000)
@@ -1043,6 +1108,7 @@ try:
         round6(b)
         title_home(b)
         visithint(b)
+        search_clear(b)
         b.close()
 finally:
     srv.terminate()

@@ -1,6 +1,7 @@
 // Unit tests for the recorded chapter audio helpers. Run: node tools/audiotest.mjs
 import { readFileSync } from 'node:fs';
-import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText } from '../audio.js';
+import { readdirSync } from 'node:fs';
+import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, versePlayStart, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, keyStepSeconds, msUntil } from '../audio.js';
 
 let fails = 0;
 const check = (name, ok, info = '') => { console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + (info !== '' ? `  (${info})` : '')); if (!ok) fails++; };
@@ -38,8 +39,88 @@ check('clock', clockText(75) === '1:15' && clockText(0) === '0:00' && clockText(
 const src = readFileSync(new URL('../audio.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 check('no "KJV" in audio.js or index.html', !src.includes('KJV') && !html.includes('KJV'));
-check('audio element uses preload="none"', /<audio id="chapteraudio" preload="none">/.test(html));
+check('audio element uses preload="none"', /<audio id="chapteraudio" preload="none"[ >]/.test(html));
+check('audio element is a plain <audio>, with no crossorigin attribute (no Web Audio path)', /<audio id="chapteraudio" preload="none"><\/audio>/.test(html) && !/crossorigin/.test(html));
 check('two centered controls (verse panel and chapter sheet)', (html.match(/data-caudio/g) || []).length === 2);
+
+// ---------- verse timings ----------
+check('timings url', timingsUrl('Psalms') === 'timings/psalms.json' && timingsUrl('1 Samuel') === 'timings/1-samuel.json');
+const files = readdirSync(new URL('../timings/', import.meta.url)).filter((f) => f.endsWith('.json'));
+check('66 timing files, one per book', files.length === 66 && slugs.every((s) => files.includes(`${s}.json`)), files.length);
+let chapters = 0, verses = 0, badTiming = [];
+for (const b of books) {
+  const slug = bookSlug(b.name);
+  const data = JSON.parse(readFileSync(new URL(`../timings/${slug}.json`, import.meta.url)));
+  for (let c = 1; c <= b.chapters.length; c++) {
+    chapters++;
+    const key = chapterKey(b.name, c);
+    const list = data[key];
+    if (!Array.isArray(list) || list.length !== b.chapters[c - 1]) { badTiming.push(`${key} count`); continue; }
+    let prevEnd = 0;
+    list.forEach((pair, i) => {
+      verses++;
+      const v = verseTiming(data, key, i);
+      if (!v) badTiming.push(`${key}:${i + 1}`);
+      else if (v[0] < prevEnd - 0.001) badTiming.push(`${key}:${i + 1} overlaps`);
+      if (v) prevEnd = v[1];
+    });
+  }
+}
+check('timings cover all 1,189 chapters', chapters === 1189, chapters);
+check('timings cover all 31,102 verses, valid and in order', verses === 31102 && badTiming.length === 0, `${verses} verses; ${badTiming.slice(0, 4).join(', ')}`);
+const psalms = JSON.parse(readFileSync(new URL('../timings/psalms.json', import.meta.url)));
+const p231 = verseTiming(psalms, 'psalms/23', 0);
+check('Psalm 23:1 starts after the spoken heading', p231 && p231[0] > 1 && p231[0] < 2.5, JSON.stringify(p231));
+check('verse index out of range is null', verseTiming(psalms, 'psalms/23', 6) === null && verseTiming(psalms, 'psalms/23', -1) === null);
+check('unknown chapter is null', verseTiming(psalms, 'psalms/999', 0) === null && verseTiming(null, 'psalms/23', 0) === null);
+check('malformed pair is null', verseTiming({ x: [[3, 2]] }, 'x', 0) === null && verseTiming({ x: [['a', 2]] }, 'x', 0) === null);
+check('lead is 50 ms and never before 0', versePlayStart(1.58) === 1.58 - 0.05 && versePlayStart(0.02) === 0);
+
+const span = spanFor('verse', [10, 14], 100);
+check('verse span starts 50 ms early', span.start === 9.95 && span.end === 14);
+const whole = spanFor('chapter', [10, 14], 100);
+check('chapter span is the whole chapter', whole.start === 0 && whole.end === 100);
+check('offset within span clamps', Math.abs(offsetInSpan(12, span) - 2.05) < 1e-9 && offsetInSpan(3, span) === 0 && Math.abs(offsetInSpan(20, span) - 4.05) < 1e-9);
+check('play from the start when at the verse end', playFrom(14, span) === 9.95 && playFrom(14.2, span) === 9.95);
+check('play from the start when the media ended', playFrom(12, span, true) === 9.95);
+check('play resumes mid-verse', playFrom(12, span) === 12);
+check('play from the start when before the verse', playFrom(2, span) === 9.95);
+check('slider maps time to 0..1000', sliderValue(9.95, span) === 0 && sliderValue(11.975, span) === 500 && sliderValue(30, span) === 1000);
+check('slider maps value back to time', Math.abs(sliderTime(500, span) - 11.975) < 1e-9 && sliderTime(-5, span) === 9.95 && sliderTime(2000, span) === 14);
+check('slider on an empty span', sliderValue(3, { start: 0, end: 0 }) === 0);
+
+const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+check('dead voice/hint CSS removed', !/#voicebox|#voice\{|^\.hint\{/m.test(css));
+check('first-visit hint CSS kept', css.includes('#visithint{'));
+check('both controls use a range input', (html.match(/<input type="range" class="caudio-seek"/g) || []).length === 2);
+check('no "KJV" in timings file names', !files.some((f) => f.includes('KJV')));
+
+check('arrow step is 5 s, 1 s for spans under 10 s', keyStepSeconds(30) === 5 && keyStepSeconds(10) === 5 && keyStepSeconds(9.9) === 1 && keyStepSeconds(3.5) === 1);
+check('focus ring is removed for pointer focus only', /\.caudio-seek\.pointer-focus:focus\{outline:none\}/.test(css) && /\.caudio-seek:focus-visible\{outline/.test(css));
+check('phone slider touch area is at least 44 px', /@media \(max-width:640px\),\(pointer:coarse\)\{\.caudio-seek\{height:44px\}\}/.test(css));
+
+// ---------- stopping a verse at its end ----------
+const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+const webaudio = /AudioContext|createMediaElementSource|createGain|GainNode/;
+check('no Web Audio anywhere: no AudioContext, media element source or GainNode in app.js, audio.js or index.html',
+  !webaudio.test(app) && !webaudio.test(src) && !webaudio.test(html));
+check('nothing changes the element volume or mutes it', !/\.volume\s*=(?!=)/.test(app) && !/\.muted\s*=(?!=)/.test(app) && !/setValueAtTime|linearRampToValueAtTime/.test(app));
+const finish = app.slice(app.indexOf('function finishVerse()'), app.indexOf('function beginVerseStop('));
+check('the verse stops at the verse end itself (no early stop)', /chapterAudioEl\.currentTime >= verseEnd\) \{ finishVerse\(\); return; \}/.test(app)
+  && /stopAt = end;/.test(app) && !/stopPoint/.test(app), finish.length);
+check('ms until a target follows the media clock and the playback rate', msUntil(5, 4, 1) === 1000 && msUntil(5, 4, 2) === 500 && msUntil(4, 5, 1) === 0);
+
+// Psalm 23:1 now ends where its speech ends (4.84 s), before verse 2 starts (5.095 s).
+const p23 = JSON.parse(readFileSync(new URL('../timings/psalms.json', import.meta.url)))['psalms/23'];
+check('a verse end can be earlier than the next verse start (Psalm 23:1 end 4.84, verse 2 start 5.095)',
+  p23[0][1] === 4.84 && p23[1][0] === 5.095 && p23[0][1] < p23[1][0], JSON.stringify(p23.slice(0, 2)));
+let gapEnds = 0, totalEnds = 0;
+for (const f of files) {
+  const data = JSON.parse(readFileSync(new URL(`../timings/${f}`, import.meta.url)));
+  for (const list of Object.values(data)) for (let i = 0; i + 1 < list.length; i++) { totalEnds++; if (list[i][1] < list[i + 1][0] - 0.001) gapEnds++; }
+}
+check('most verse ends sit before the next verse starts (gap in the pause)', gapEnds / totalEnds > 0.9, `${gapEnds} of ${totalEnds}`);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);
+

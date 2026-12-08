@@ -35,3 +35,80 @@ export function clockText(seconds) {
   const s = Math.floor(seconds);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+
+// ---------- verse timings ----------
+// Per-book timing files shipped with the site: timings/<slug>.json = {"<slug>/<chapter>": [[start_s, end_s], ...]},
+// one [start, end] pair per verse, verse 1 first. Each end is where that verse's speech ends plus about 40 ms
+// (the start of the pause before the next verse), so it can be earlier than the next verse's start. They were made
+// automatically from the recording and may be slightly off on a few name lists.
+
+/** 0.05 s of lead before the verse start, so the first sound is not clipped. */
+export const VERSE_LEAD = 0.05;
+
+/** "timings/psalms.json": the static timing file for one book. */
+export function timingsUrl(bookName) {
+  return `timings/${bookSlug(bookName)}.json`;
+}
+
+/** [start, end] in seconds for one verse (0-based index within its chapter), or null if missing or malformed. */
+export function verseTiming(bookTimings, key, verseIndex) {
+  const list = bookTimings && Object.prototype.hasOwnProperty.call(bookTimings, key) ? bookTimings[key] : null;
+  if (!Array.isArray(list) || !Number.isInteger(verseIndex) || verseIndex < 0 || verseIndex >= list.length) return null;
+  const pair = list[verseIndex];
+  if (!Array.isArray(pair) || pair.length < 2) return null;
+  const [start, end] = pair;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return null;
+  return [start, end];
+}
+
+/** Where verse playback begins: the verse start minus the lead, never before 0. */
+export function versePlayStart(start, lead = VERSE_LEAD) {
+  return Math.max(0, start - lead);
+}
+
+/** The stretch of the chapter a control covers: the whole chapter, or one verse (with the lead). */
+export function spanFor(mode, verse, duration) {
+  if (mode === 'verse' && verse) return { start: versePlayStart(verse[0]), end: verse[1] };
+  return { start: 0, end: Number.isFinite(duration) && duration > 0 ? duration : 0 };
+}
+
+/** Seconds into the span, clamped to it. */
+export function offsetInSpan(t, span) {
+  if (!Number.isFinite(t)) return 0;
+  return Math.max(0, Math.min(span.end - span.start, t - span.start));
+}
+
+/** Where to start when play is pressed: the span start if playback is at (or past) its end, else where it is. */
+export function playFrom(t, span, ended = false) {
+  if (ended || !Number.isFinite(t) || t >= span.end - 0.05 || t < span.start - 0.01) return span.start;
+  return t;
+}
+
+/** 0..1000 slider value for a time within the span. */
+export function sliderValue(t, span) {
+  const len = span.end - span.start;
+  if (!(len > 0)) return 0;
+  return Math.round(progressOf(t - span.start, len) * 1000);
+}
+
+/** Time for a slider value (0..1000) within the span. */
+export function sliderTime(value, span) {
+  const v = Math.max(0, Math.min(1000, Number(value) || 0));
+  return span.start + (v / 1000) * Math.max(0, span.end - span.start);
+}
+
+// ---------- stopping a verse ----------
+// The verse end in the timing files is where the speech ends plus about 40 ms (the start of the pause before the
+// next verse), so playback pauses at the verse end itself. The sound plays through the plain <audio> element:
+// no Web Audio and no volume changes, so nothing can silence it.
+
+/** Milliseconds of wall-clock time until the media clock reaches target, at the given playback rate. */
+export function msUntil(target, current, rate = 1) {
+  const r = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  return Math.max(0, ((target - current) / r) * 1000);
+}
+
+/** Keyboard arrow step in seconds: 5 s, or 1 s when the verse or chapter the slider covers is under 10 s. */
+export function keyStepSeconds(spanLength) {
+  return Number.isFinite(spanLength) && spanLength < 10 ? 1 : 5;
+}
