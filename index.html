@@ -85,9 +85,9 @@
   <div id="vref"></div>
   <button type="button" id="chapterbtn">Read full chapter</button>
   <div class="caudio" data-caudio hidden>
-    <button type="button" class="caudio-btn" aria-label="Play chapter audio"><svg class="caudio-play" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1 1.2v11.6L11 7Z" fill="currentColor"/></svg><svg class="caudio-pause" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1.5 1h3v12h-3zM7.5 1h3v12h-3z" fill="currentColor"/></svg></button>
-    <div class="caudio-track" aria-hidden="true"><div class="caudio-fill"></div></div>
-    <span class="caudio-time" aria-hidden="true">0:00</span>
+    <button type="button" class="caudio-btn" aria-label="Play verse audio"><svg class="caudio-play" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1 1.2v11.6L11 7Z" fill="currentColor"/></svg><svg class="caudio-pause" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1.5 1h3v12h-3zM7.5 1h3v12h-3z" fill="currentColor"/></svg></button>
+    <input type="range" class="caudio-seek" min="0" max="1000" step="1" value="0" aria-label="Verse audio position" aria-valuetext="0:00 of 0:00">
+    <span class="caudio-time">0:00</span>
   </div>
   <p id="taphint" hidden></p>
   <div class="row">
@@ -110,8 +110,8 @@
     </header>
     <div class="caudio caudio-chapter" data-caudio hidden>
       <button type="button" class="caudio-btn" aria-label="Play chapter audio"><svg class="caudio-play" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1 1.2v11.6L11 7Z" fill="currentColor"/></svg><svg class="caudio-pause" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1.5 1h3v12h-3zM7.5 1h3v12h-3z" fill="currentColor"/></svg></button>
-      <div class="caudio-track" aria-hidden="true"><div class="caudio-fill"></div></div>
-      <span class="caudio-time" aria-hidden="true">0:00</span>
+      <input type="range" class="caudio-seek" min="0" max="1000" step="1" value="0" aria-label="Chapter audio position" aria-valuetext="0:00 of 0:00">
+      <span class="caudio-time">0:00</span>
     </div>
     <div id="cv-body" class="cv-body"></div>
   </div>

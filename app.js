@@ -6,7 +6,7 @@ import { chapterBounds, chapterTitle, nextChapter, prevChapter } from './chapter
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
-import { AUDIO_BASE, chapterKey, chapterUrl, hasChapter, progressOf, clockText } from './audio.js';
+import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime } from './audio.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -999,66 +999,190 @@ addEventListener('keydown', (e) => {
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
 $('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); clearWord(); } });
 
-// ---------- recorded chapter audio ----------
+// ---------- recorded audio ----------
 // One native <audio preload="none"> shared by the verse panel and the chapter sheet. The R2 manifest says
 // which chapters are recorded; if a chapter is missing, or the manifest did not load, the control stays hidden.
+// The verse panel plays only the open verse, using the per-verse timings shipped in timings/<slug>.json.
+// The chapter sheet always plays the whole chapter. If the timings for a book cannot be loaded, the verse
+// panel falls back to the whole chapter and its labels say "chapter audio".
 const chapterAudioEl = $('#chapteraudio');
-const caudioEls = [...document.querySelectorAll('[data-caudio]')];
-let audioManifest = null, audioKey = null;
+const audioControls = [...document.querySelectorAll('[data-caudio]')].map((el) => ({
+  el, kind: el.closest('#chapter') ? 'chapter' : 'panel',
+  btn: el.querySelector('.caudio-btn'), seek: el.querySelector('.caudio-seek'), time: el.querySelector('.caudio-time'),
+}));
+let audioManifest = null, audioKey = null, audioVerse = -1, audioSel = -2;
 fetch(`${AUDIO_BASE}/manifest.json`)
   .then((r) => (r.ok ? r.json() : null))
   .then((m) => { audioManifest = m; if (selected >= 0) syncChapterAudio(selected); })
   .catch(() => { audioManifest = null; });
+
+// Book timing files, fetched once each and kept. A failed fetch is forgotten so a later verse can retry.
+const bookTimings = new Map();
+function loadBookTimings(bookName) {
+  const slug = bookSlug(bookName);
+  if (!bookTimings.has(slug)) {
+    const p = fetch(timingsUrl(bookName))
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((d) => { if (!d) bookTimings.delete(slug); return d; });
+    bookTimings.set(slug, p);
+  }
+  return bookTimings.get(slug);
+}
+let verseSpanData = null;   // [start, end] of the open verse, or null when unknown or failed
+let timingsSettled = true;  // false while the open verse's book timings are still loading
+let stopAt = null;          // verse end in seconds while the verse panel's playback is limited to one verse
+let pendingSeek = null;     // a position to apply once the audio has metadata
+let dragging = null;        // the slider being dragged, so playback does not move its thumb
+
+const audioPlaying = () => !!chapterAudioEl && !chapterAudioEl.paused && !chapterAudioEl.ended;
 
 function syncChapterAudio(k) {
   if (!chapterAudioEl) return;
   const b = k >= 0 ? chapterBounds(k, chapterData()) : null;
   const key = b ? chapterKey(books[b.book].name, b.ch) : null;
   const available = !!key && hasChapter(audioManifest, key);
-  if (audioKey && key !== audioKey) stopChapterAudio(true); // moved to another chapter
+  const changedVerse = k !== audioSel;
+  if (changedVerse && audioSel !== -2) stopChapterAudio(true); // moved to another verse or chapter
+  audioSel = k;
   audioKey = available ? key : null;
-  const title = b ? chapterTitle(b, refName) : '';
-  for (const el of caudioEls) {
-    el.hidden = !available;
-    const btn = el.querySelector('.caudio-btn');
-    const playing = available && !chapterAudioEl.paused && !chapterAudioEl.ended && audioKey === key;
-    el.classList.toggle('is-playing', playing);
-    btn.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} chapter audio, ${title}`.replace(/, $/, ''));
+  audioVerse = b ? k - b.start : -1;
+  if (changedVerse) {
+    verseSpanData = null;
+    timingsSettled = !available;
+    if (available) {
+      const want = k;
+      loadBookTimings(books[b.book].name).then((d) => {
+        if (selected !== want) return;
+        verseSpanData = verseTiming(d, key, audioVerse);
+        timingsSettled = true;
+        paintChapterAudio();
+      });
+    }
   }
+  for (const c of audioControls) c.el.hidden = !available;
   paintChapterAudio();
 }
+
+/** The stretch of the chapter one control's slider and clock cover. */
+function controlSpan(c) {
+  const dur = chapterAudioEl ? chapterAudioEl.duration : NaN;
+  if (c.kind === 'panel') return spanFor(verseSpanData ? 'verse' : 'chapter', verseSpanData, dur);
+  return spanFor('chapter', null, dur);
+}
+const panelVerseMode = () => !!verseSpanData;
+
+function controlWords(c) {
+  // what the control plays, for labels: the verse panel says "verse" only when it really plays one verse
+  return c.kind === 'panel' && panelVerseMode() ? 'verse' : 'chapter';
+}
+function controlTitle(c) {
+  const b = selected >= 0 ? chapterBounds(selected, chapterData()) : null;
+  if (!b) return '';
+  return c.kind === 'panel' && panelVerseMode() ? refOf(selected) : chapterTitle(b, refName);
+}
+
 function paintChapterAudio() {
   if (!chapterAudioEl) return;
-  const dur = chapterAudioEl.duration, cur = chapterAudioEl.currentTime;
-  const pct = (progressOf(cur, dur) * 100).toFixed(2) + '%';
-  const label = dur > 0 && Number.isFinite(dur) ? `${clockText(cur)} / ${clockText(dur)}` : clockText(cur);
-  for (const el of caudioEls) {
-    el.querySelector('.caudio-fill').style.width = pct;
-    el.querySelector('.caudio-time').textContent = label;
+  const cur = chapterAudioEl.currentTime;
+  const playing = audioPlaying();
+  for (const c of audioControls) {
+    const span = controlSpan(c);
+    const len = Math.max(0, span.end - span.start);
+    const off = offsetInSpan(cur, span);
+    const words = controlWords(c), title = controlTitle(c);
+    c.el.classList.toggle('is-playing', playing);
+    c.btn.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${words} audio${title ? ', ' + title : ''}`);
+    if (dragging !== c.seek) {
+      const v = sliderValue(cur, span);
+      c.seek.value = String(v);
+      c.seek.style.setProperty('--caudio-pct', (v / 10).toFixed(2) + '%');
+    }
+    const label = len > 0 ? `${clockText(off)} / ${clockText(len)}` : clockText(off);
+    c.time.textContent = label;
+    c.seek.setAttribute('aria-label', `${words === 'verse' ? 'Verse' : 'Chapter'} audio position`);
+    c.seek.setAttribute('aria-valuetext', len > 0 ? `${clockText(off)} of ${clockText(len)}` : clockText(off));
   }
 }
 function stopChapterAudio(reset = false) {
   if (!chapterAudioEl) return;
   chapterAudioEl.pause();
-  if (reset) { try { chapterAudioEl.currentTime = 0; } catch { /* not loaded yet */ } }
+  stopAt = null;
+  if (reset) { pendingSeek = null; try { chapterAudioEl.currentTime = 0; } catch { /* not loaded yet */ } }
 }
-async function toggleChapterAudio() {
+function seekAudio(t) {
+  if (chapterAudioEl.readyState >= 1) { try { chapterAudioEl.currentTime = t; pendingSeek = null; } catch { pendingSeek = t; } }
+  else pendingSeek = t;
+}
+async function toggleAudio(c) {
   if (!chapterAudioEl || !audioKey || selected < 0) return;
-  if (!chapterAudioEl.paused) { chapterAudioEl.pause(); return; }
+  if (audioPlaying()) { chapterAudioEl.pause(); return; }
+  if (c.kind === 'panel' && !timingsSettled) {
+    const want = selected;
+    const d = await loadBookTimings(books[chapterBounds(selected, chapterData()).book].name);
+    if (selected !== want) return;
+    verseSpanData = verseTiming(d, audioKey, audioVerse);
+    timingsSettled = true;
+  }
+  const verseMode = c.kind === 'panel' && panelVerseMode();
+  stopAt = verseMode ? verseSpanData[1] : null;
+  const span = controlSpan(c);
   const url = chapterUrl(audioKey);
-  if (chapterAudioEl.getAttribute('src') !== url) chapterAudioEl.src = url;
+  if (chapterAudioEl.getAttribute('src') !== url) { chapterAudioEl.src = url; pendingSeek = null; }
+  const from = playFrom(pendingSeek ?? chapterAudioEl.currentTime, span, chapterAudioEl.ended);
+  if (Math.abs((pendingSeek ?? chapterAudioEl.currentTime) - from) > 0.01 || pendingSeek !== null) seekAudio(from);
   try { await chapterAudioEl.play(); } catch (e) { sky.errors.push(String(e)); }
 }
-for (const el of caudioEls) el.querySelector('.caudio-btn').addEventListener('click', toggleChapterAudio);
+for (const c of audioControls) c.btn.addEventListener('click', () => toggleAudio(c));
+
+// The verse ends between timeupdate events, so watch the clock every animation frame while a verse plays.
+function watchVerseEnd() {
+  if (!chapterAudioEl || stopAt === null || !audioPlaying()) return;
+  if (chapterAudioEl.currentTime >= stopAt) {
+    chapterAudioEl.pause();
+    try { chapterAudioEl.currentTime = stopAt; } catch { /* ignore */ }
+    stopAt = null;
+    paintChapterAudio();
+    return;
+  }
+  requestAnimationFrame(watchVerseEnd);
+}
+
+// Slider: drag or tap with mouse or touch (native range), and arrow keys / Home / End (native range).
+for (const c of audioControls) {
+  const seek = c.seek;
+  const apply = () => {
+    if (!chapterAudioEl || !audioKey) return;
+    const span = controlSpan(c);
+    const t = sliderTime(seek.value, span);
+    if (audioPlaying()) { // a seek hands playback to this control's scope
+      stopAt = c.kind === 'panel' && panelVerseMode() ? verseSpanData[1] : null;
+      if (stopAt !== null) requestAnimationFrame(watchVerseEnd);
+    }
+    seek.style.setProperty('--caudio-pct', (Number(seek.value) / 10).toFixed(2) + '%');
+    const url = chapterUrl(audioKey);
+    if (chapterAudioEl.getAttribute('src') !== url) chapterAudioEl.src = url;
+    seekAudio(t);
+    const len = Math.max(0, span.end - span.start), off = offsetInSpan(t, span);
+    c.time.textContent = len > 0 ? `${clockText(off)} / ${clockText(len)}` : clockText(off);
+  };
+  seek.addEventListener('pointerdown', () => { dragging = seek; });
+  const release = () => { if (dragging === seek) { dragging = null; paintChapterAudio(); } };
+  seek.addEventListener('pointerup', release);
+  seek.addEventListener('pointercancel', release);
+  seek.addEventListener('input', apply);
+  seek.addEventListener('change', () => { apply(); release(); });
+}
+
 if (chapterAudioEl) {
-  for (const ev of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'loadedmetadata']) {
+  chapterAudioEl.addEventListener('loadedmetadata', () => {
+    if (pendingSeek !== null) { const t = pendingSeek; pendingSeek = null; try { chapterAudioEl.currentTime = t; } catch { /* ignore */ } }
+    paintChapterAudio();
+  });
+  for (const ev of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'seeked']) {
     chapterAudioEl.addEventListener(ev, () => {
-      const playing = !chapterAudioEl.paused && !chapterAudioEl.ended;
-      for (const el of caudioEls) {
-        el.classList.toggle('is-playing', playing);
-        const btn = el.querySelector('.caudio-btn');
-        btn.setAttribute('aria-label', btn.getAttribute('aria-label').replace(/^(Play|Pause)/, playing ? 'Pause' : 'Play'));
-      }
+      if (ev === 'play' && stopAt !== null) requestAnimationFrame(watchVerseEnd);
+      if (ev === 'ended') stopAt = null;
       paintChapterAudio();
     });
   }
