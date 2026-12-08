@@ -109,11 +109,54 @@ def verse_case(b, name, viewport, mobile, ref, slug, ch, vi):
     page.wait_for_timeout(300)
     s = st(page)
     check(f'{name} {ref}: Home on the slider goes to the verse start', s['slider'] == 0 and abs(s['t'] - max(0, v_start - LEAD)) < 0.1, f'slider {s["slider"]}, t={s["t"]:.2f}')
-    for _ in range(10):
-        page.keyboard.press('ArrowRight')
+    span_len = v_end - max(0, v_start - LEAD)
+    step = 1 if span_len < 10 else 5
+    t_before = st(page)['t']
+    page.keyboard.press('ArrowRight')
     page.wait_for_timeout(300)
     s = st(page)
-    check(f'{name} {ref}: arrow keys move the slider forward', 0 < s['slider'] < 100, f'slider {s["slider"]}')
+    check(f'{name} {ref}: ArrowRight steps {step} s (verse span {span_len:.1f} s)', abs((s['t'] - t_before) - step) < 0.15, f'{t_before:.2f} -> {s["t"]:.2f}')
+    t_before = s['t']
+    page.keyboard.press('ArrowLeft')
+    page.wait_for_timeout(300)
+    s = st(page)
+    check(f'{name} {ref}: ArrowLeft steps back {step} s', abs((t_before - s['t']) - step) < 0.15, f'{t_before:.2f} -> {s["t"]:.2f}')
+    page.keyboard.press('Home')
+    page.wait_for_timeout(200)
+    t_before = st(page)['t']
+    page.keyboard.press('PageUp')
+    page.wait_for_timeout(300)
+    s = st(page)
+    moved = s['t'] - t_before
+    check(f'{name} {ref}: PageUp steps 15 s (or to the verse end)', abs(moved - min(15, v_end - t_before)) < 0.15, f'{t_before:.2f} -> {s["t"]:.2f}')
+    page.keyboard.press('PageDown')
+    page.wait_for_timeout(300)
+    s = st(page)
+    check(f'{name} {ref}: PageDown steps back', s['t'] < v_end - 0.05 and abs(s['t'] - t_before) < 0.15, f'-> {s["t"]:.2f}')
+
+    # touch area and focus ring on the slider
+    h = page.evaluate("document.querySelector('#panel .caudio-seek').getBoundingClientRect().height")
+    if mobile:
+        check(f'{name} {ref}: phone slider touch area is at least 44 px tall', h >= 44, f'{h:.0f} px')
+    line = page.evaluate("""() => { const cs = getComputedStyle(document.querySelector('.caudio-seek'));
+        const h = (sel) => { for (const r of document.styleSheets) { try { for (const q of r.cssRules) if (q.selectorText === sel) return q.style.height; } catch {} } return null; };
+        return h('.caudio-seek::-webkit-slider-runnable-track') + ' / ' + h('.caudio-seek::-moz-range-track'); }""")
+    check(f'{name} {ref}: the visible line stays thin (3 px)', line.startswith('3px'), line)
+    RING = "(() => { const e = document.querySelector('#panel .caudio-seek'); return getComputedStyle(e).outlineStyle + ' ' + getComputedStyle(e).outlineWidth; })()"
+    page.evaluate("document.activeElement && document.activeElement.blur()")
+    page.keyboard.press('Tab')
+    page.evaluate("document.querySelector('#panel .caudio-seek').focus()")
+    page.keyboard.press('Shift')  # a key press marks focus as keyboard focus in Chromium
+    kbd = page.evaluate(RING)
+    bx = page.locator(PANEL + ' .caudio-seek').bounding_box()
+    if mobile:
+        page.touchscreen.tap(bx['x'] + bx['width'] * 0.5, bx['y'] + bx['height'] / 2)
+    else:
+        page.mouse.click(bx['x'] + bx['width'] * 0.5, bx['y'] + bx['height'] / 2)
+    page.wait_for_timeout(200)
+    ptr = page.evaluate(RING)
+    check(f'{name} {ref}: focus ring shows for keyboard focus', kbd.startswith('solid'), kbd)
+    check(f'{name} {ref}: no focus ring after a {"tap" if mobile else "click"}', ptr.startswith('none'), ptr)
 
     # tap / click on the slider at 50%
     box = page.locator(PANEL + ' .caudio-seek').bounding_box()
@@ -186,6 +229,62 @@ def chapter_case(b, name, viewport, mobile):
     check(f'{name}: chapter sheet: no console errors', not errors, ' | '.join(errors)[:300])
     ctx.close()
 
+def switch_case(b, name, viewport, mobile, how):
+    """A verse is playing; opening the chapter sheet (how='open') or pressing its play (how='press') continues as the chapter."""
+    ctx, page, errors = new_page(b, viewport, mobile)
+    vt = timings('john')['john/3']
+    v_end = vt[15][1]
+    open_ref(page, 'John 3:16')
+    press(page, PANEL, mobile)
+    page.wait_for_function("document.querySelector('#chapteraudio').currentTime > 98.5", timeout=30000)
+    if how == 'open':
+        (page.tap if mobile else page.click)('#chapterbtn')
+    else:
+        page.evaluate("document.querySelector('#chapter').hidden = false")  # sheet already open, verse still playing
+        press(page, CHAPTER, mobile)
+    page.wait_for_selector('#chapter:not([hidden])', timeout=10000)
+    t_switch = st(page, CHAPTER)['t']
+    page.wait_for_timeout(int((v_end + 3 - t_switch) * 1000) + 500)
+    s = st(page, CHAPTER)
+    label = 'opening the chapter sheet' if how == 'open' else 'pressing the chapter sheet play button'
+    check(f'{name}: {label} while verse 16 plays: keeps playing past the verse end (chapter mode)', not s['paused'] and s['t'] > v_end + 1,
+          f't={s["t"]:.2f}, verse 16 ends {v_end}')
+    check(f'{name}: {label}: sheet button shows pause and the sheet time covers the whole chapter',
+          s['label'].startswith('Pause chapter audio') and s['time'].endswith(f'{int(s["dur"] // 60)}:{int(s["dur"] % 60):02d}'), f'{s["label"]} | {s["time"]}')
+    check(f'{name}: {label}: no console errors', not errors, ' | '.join(errors)[:300])
+    page.screenshot(path=f'{SHOTS}/{name}-switch-{how}.png')
+    ctx.close()
+
+def long_verse_case(b, name, viewport, mobile):
+    """Esther 8:9 is about 31 s long, so the arrow keys should step 5 s."""
+    ctx, page, errors = new_page(b, viewport, mobile)
+    v_start, v_end = timings('esther')['esther/8'][8]
+    open_ref(page, 'Esther 8:9')
+    press(page, PANEL, mobile)  # load the audio
+    page.wait_for_function("document.querySelector('#chapteraudio').currentTime > 1", timeout=30000)  # playback really started at the verse
+    press(page, PANEL, mobile)  # pause
+    page.focus(PANEL + ' .caudio-seek')
+    page.keyboard.press('Home')
+    try:
+        page.wait_for_function(f"Math.abs(document.querySelector('#chapteraudio').currentTime - {max(0, v_start - LEAD)}) < 0.3", timeout=8000)
+    except Exception:
+        pass
+    t0 = st(page)['t']
+    page.keyboard.press('ArrowRight')
+    page.wait_for_timeout(300)
+    t1 = st(page)['t']
+    check(f'{name}: Esther 8:9 ({v_end - v_start:.0f} s verse): ArrowRight steps 5 s', abs((t1 - t0) - 5) < 0.15, f'{t0:.2f} -> {t1:.2f}')
+    page.keyboard.press('PageUp')
+    page.wait_for_timeout(300)
+    t2 = st(page)['t']
+    check(f'{name}: Esther 8:9: PageUp steps 15 s', abs((t2 - t1) - 15) < 0.15, f'{t1:.2f} -> {t2:.2f}')
+    page.keyboard.press('PageDown')
+    page.wait_for_timeout(300)
+    t3 = st(page)['t']
+    check(f'{name}: Esther 8:9: PageDown steps back 15 s', abs((t2 - t3) - 15) < 0.15, f'{t2:.2f} -> {t3:.2f}')
+    check(f'{name}: Esther 8:9: no console errors', not errors, ' | '.join(errors)[:300])
+    ctx.close()
+
 def fallback_case(b, name, viewport, mobile):
     ctx, page, errors = new_page(b, viewport, mobile, block_timings=True)
     open_ref(page, 'Psalm 23:1')
@@ -210,6 +309,9 @@ try:
             verse_case(b, name, vp, mobile, 'John 3:16', 'john', 3, 15)
             chapter_case(b, name, vp, mobile)
             fallback_case(b, name, vp, mobile)
+            switch_case(b, name, vp, mobile, 'open')
+            switch_case(b, name, vp, mobile, 'press')
+            long_verse_case(b, name, vp, mobile)
         b.close()
 finally:
     srv.terminate()

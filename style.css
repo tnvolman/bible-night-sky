@@ -229,4 +229,6 @@ body.leaving #depart{opacity:1;pointer-events:auto}
 .caudio-seek::-moz-range-progress{height:3px;border-radius:3px;background:linear-gradient(90deg,var(--doorway-gold),var(--gold))}
 .caudio-seek::-moz-range-thumb{width:12px;height:12px;border-radius:50%;border:0;background:var(--gold);box-shadow:0 0 6px rgba(243,217,160,.45)}
 .caudio-seek:focus-visible{outline:2px solid var(--gold);outline-offset:2px;border-radius:6px}
+.caudio-seek.pointer-focus:focus{outline:none}
+@media (max-width:640px),(pointer:coarse){.caudio-seek{height:44px}}
 .caudio-time{flex:none;min-width:64px;text-align:right;font:12px/1 Georgia,serif;color:var(--dim);font-variant-numeric:tabular-nums}

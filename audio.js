@@ -95,3 +95,8 @@ export function sliderTime(value, span) {
   const v = Math.max(0, Math.min(1000, Number(value) || 0));
   return span.start + (v / 1000) * Math.max(0, span.end - span.start);
 }
+
+/** Keyboard arrow step in seconds: 5 s, or 1 s when the verse or chapter the slider covers is under 10 s. */
+export function keyStepSeconds(spanLength) {
+  return Number.isFinite(spanLength) && spanLength < 10 ? 1 : 5;
+}

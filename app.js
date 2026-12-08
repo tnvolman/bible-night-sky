@@ -6,7 +6,7 @@ import { chapterBounds, chapterTitle, nextChapter, prevChapter } from './chapter
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
-import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime } from './audio.js';
+import { AUDIO_BASE, keyStepSeconds, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime } from './audio.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -544,6 +544,7 @@ function openChapter() {
     chapterOpener = a && a !== document.body && !chapterEl.contains(a) ? a : chapterBtn;
   }
   chapterEl.hidden = false;
+  if (audioPlaying() && stopAt !== null) stopAt = null; // a verse was playing: let it run on to the end of the chapter
   fillChapter(selected);
   const b = chapterBounds(selected, chapterData());
   announce(`${chapterTitle(b, refName)}. ${b.count} verses.`);
@@ -1116,7 +1117,11 @@ function seekAudio(t) {
 }
 async function toggleAudio(c) {
   if (!chapterAudioEl || !audioKey || selected < 0) return;
-  if (audioPlaying()) { chapterAudioEl.pause(); return; }
+  if (audioPlaying()) {
+    if (c.kind === 'chapter' && stopAt !== null) { stopAt = null; paintChapterAudio(); return; } // verse playing: one press continues as the chapter
+    chapterAudioEl.pause();
+    return;
+  }
   if (c.kind === 'panel' && !timingsSettled) {
     const want = selected;
     const d = await loadBookTimings(books[chapterBounds(selected, chapterData()).book].name);
@@ -1166,7 +1171,20 @@ for (const c of audioControls) {
     const len = Math.max(0, span.end - span.start), off = offsetInSpan(t, span);
     c.time.textContent = len > 0 ? `${clockText(off)} / ${clockText(len)}` : clockText(off);
   };
-  seek.addEventListener('pointerdown', () => { dragging = seek; });
+  // Arrow keys step 5 s (1 s when the span is under 10 s); Page Up / Page Down step 15 s.
+  seek.addEventListener('keydown', (e) => {
+    const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 1, PageDown: -1 }[e.key];
+    if (!dir || !chapterAudioEl || !audioKey) return;
+    e.preventDefault();
+    const span = controlSpan(c);
+    const step = e.key === 'PageUp' || e.key === 'PageDown' ? 15 : keyStepSeconds(span.end - span.start);
+    const cur = chapterAudioEl.readyState >= 1 ? chapterAudioEl.currentTime : (pendingSeek ?? span.start);
+    const base = Math.max(span.start, Math.min(span.end, cur));
+    seek.value = String(sliderValue(Math.max(span.start, Math.min(span.end, base + dir * step)), span));
+    apply();
+  });
+  seek.addEventListener('pointerdown', () => { dragging = seek; seek.classList.add('pointer-focus'); });
+  seek.addEventListener('blur', () => seek.classList.remove('pointer-focus'));
   const release = () => { if (dragging === seek) { dragging = null; paintChapterAudio(); } };
   seek.addEventListener('pointerup', release);
   seek.addEventListener('pointercancel', release);

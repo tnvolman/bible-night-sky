@@ -1,7 +1,7 @@
 // Unit tests for the recorded chapter audio helpers. Run: node tools/audiotest.mjs
 import { readFileSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
-import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, versePlayStart, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime } from '../audio.js';
+import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, versePlayStart, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, keyStepSeconds } from '../audio.js';
 
 let fails = 0;
 const check = (name, ok, info = '') => { console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + (info !== '' ? `  (${info})` : '')); if (!ok) fails++; };
@@ -94,6 +94,11 @@ check('dead voice/hint CSS removed', !/#voicebox|#voice\{|^\.hint\{/m.test(css))
 check('first-visit hint CSS kept', css.includes('#visithint{'));
 check('both controls use a range input', (html.match(/<input type="range" class="caudio-seek"/g) || []).length === 2);
 check('no "KJV" in timings file names', !files.some((f) => f.includes('KJV')));
+
+
+check('arrow step is 5 s, 1 s for spans under 10 s', keyStepSeconds(30) === 5 && keyStepSeconds(10) === 5 && keyStepSeconds(9.9) === 1 && keyStepSeconds(3.5) === 1);
+check('focus ring is removed for pointer focus only', /\.caudio-seek\.pointer-focus:focus\{outline:none\}/.test(css) && /\.caudio-seek:focus-visible\{outline/.test(css));
+check('phone slider touch area is at least 44 px', /@media \(max-width:640px\),\(pointer:coarse\)\{\.caudio-seek\{height:44px\}\}/.test(css));
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);
