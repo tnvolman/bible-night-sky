@@ -756,7 +756,7 @@ canvas.addEventListener('pointerup', (ev) => {
   if (moved > 8 || dt > 600) return;
   closeList();
   const k = pick(ev.clientX, ev.clientY);
-  if (k >= 0) select(k);
+  if (k >= 0) { dismissVisitHint(); select(k); }
 });
 
 // ---------- search ----------
@@ -961,6 +961,7 @@ function showList() {
 function search(q) {
   q = q.trim();
   if (!q) { closeList(); clearWord(); return { kind: 'none' }; }
+  dismissVisitHint();
   const k = parseRef(q);
   if (k >= 0) { closeList(); select(k); $('#q').blur(); return { kind: 'ref', k }; }
   const w = normalizeWord(q);
@@ -1142,6 +1143,21 @@ Object.defineProperties(sky, {
     return { title: chapterTitle(b, refName), start: b.start, end: b.end, count: b.count, current: selected };
   } },
 });
+// First-visit hint over the sky. It stays until the first star tap or the first search, then never returns.
+const VISIT_HINT_KEY = 'sky.visithint';
+const visitHintUsed = () => { try { return localStorage.getItem(VISIT_HINT_KEY) === 'used'; } catch { return false; } };
+function dismissVisitHint() {
+  const el = $('#visithint');
+  if (el) el.hidden = true;
+  try { localStorage.setItem(VISIT_HINT_KEY, 'used'); } catch { /* no storage */ }
+}
+function showVisitHint() {
+  if (visitHintUsed()) return;
+  if (deepK >= 0 || fromLibrary(location.search) || !!startWord) return;
+  const el = $('#visithint');
+  if (el) el.hidden = false;
+}
+
 function settleBrand(brand) {
   (brand || $('#brand'))?.classList.add('settled');
   const btn = $('#brandbtn');
@@ -1174,13 +1190,14 @@ function settleTitle() {
   const fadeInBrand = (removeDelay) => {
     settleBrand(brand);
     document.body.dataset.titleFlight = 'done';
-    if (!ld) return;
+    const reveal = () => { titleZone = null; showVisitHint(); };
+    if (!ld) { reveal(); return; }
     const ms = Math.max(120, removeDelay);
     if (!titleZone) measureTitle();
     ld.style.transition = `opacity ${ms}ms ease`;
     ld.style.opacity = 0;
     ld.style.pointerEvents = 'none';
-    setTimeout(() => { ld.remove(); titleZone = null; }, ms);
+    setTimeout(() => { ld.remove(); reveal(); }, ms);
   };
 
   const detachSkip = () => {
@@ -1369,6 +1386,7 @@ function settleTitle() {
       canvas.remove();
       ld.remove();
       titleZone = null;
+      showVisitHint();
     };
     finishFlight = finish;
 

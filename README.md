@@ -5,6 +5,7 @@ By Michael McClanahan (@tnvolman).
 Every verse of the King James Bible (1769) is a star. The 66 books lie along one spiral arm, from Genesis at the core to Revelation at the rim. Old Testament stars are gold and New Testament stars are blue. Cross-references are arcs of light between the stars.
 
 - Drag to orbit, pinch or scroll to zoom, and tap a star to read it. Its connected verses light up, and tapping one of them flies you there.
+- First visit: a short hint over the sky explains that every star is a verse, and that you can tap one or search a word. It goes away after the first star tap or the first search, and does not come back.
 - Search for a reference (`John 3:16`, `1 Cor 13`, `Psalm 23`) or a word (`light`).
 - Light up a word: a word lights every verse that contains it, part of a word too, so `light` also lights "delight" and "lightning". Tap a word in an open verse to light it the same way. The word bar under the search box shows how many verses hold the word, where it appears from Genesis to Revelation (tap the strip to open the first lit verse in that book) and its first and last verse. List shows the lit verses, Share sends a link to the word, and × clears it.
 - While a word is lit, ‹ › step through the lit verses only.
