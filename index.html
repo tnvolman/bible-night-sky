@@ -84,6 +84,11 @@
   <blockquote id="vtext"></blockquote>
   <div id="vref"></div>
   <button type="button" id="chapterbtn">Read full chapter</button>
+  <div class="caudio" data-caudio hidden>
+    <button type="button" class="caudio-btn" aria-label="Play chapter audio"><svg class="caudio-play" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1 1.2v11.6L11 7Z" fill="currentColor"/></svg><svg class="caudio-pause" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1.5 1h3v12h-3zM7.5 1h3v12h-3z" fill="currentColor"/></svg></button>
+    <div class="caudio-track" aria-hidden="true"><div class="caudio-fill"></div></div>
+    <span class="caudio-time" aria-hidden="true">0:00</span>
+  </div>
   <p id="taphint" hidden></p>
   <div class="row">
     <button id="speak">▶ Read aloud</button>
@@ -114,6 +119,11 @@
       <button type="button" id="cv-pause" hidden>⏸ Pause</button>
       <button type="button" id="cv-stop" hidden>■ Stop</button>
     </div>
+    <div class="caudio caudio-chapter" data-caudio hidden>
+      <button type="button" class="caudio-btn" aria-label="Play chapter audio"><svg class="caudio-play" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1 1.2v11.6L11 7Z" fill="currentColor"/></svg><svg class="caudio-pause" viewBox="0 0 12 14" width="11" height="13" aria-hidden="true" focusable="false"><path d="M1.5 1h3v12h-3zM7.5 1h3v12h-3z" fill="currentColor"/></svg></button>
+      <div class="caudio-track" aria-hidden="true"><div class="caudio-fill"></div></div>
+      <span class="caudio-time" aria-hidden="true">0:00</span>
+    </div>
     <div id="cv-body" class="cv-body"></div>
   </div>
 </div>
@@ -124,6 +134,7 @@
   <div class="credit-line"><span class="credit-scripture">Scripture from the King James Bible (1769). Public domain.</span><span class="credit-lib"><span class="credit-sep" aria-hidden="true">·</span><a data-door href="https://tnvolman-logos.vercel.app/?from=sky">Living Library</a></span></div>
   <div class="credit-sub"><span class="credit-xref">Cross-references and <a href="https://www.openbible.info/blog/2009/05/750-memory-verses-for-you/" target="_blank" rel="noopener">Tonight's verses</a> adapted from <a href="https://openbible.info/" target="_blank" rel="noopener">OpenBible.info</a><br class="credit-break"><span class="credit-sep" aria-hidden="true">·</span><a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> / <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a></span><span class="credit-by"><span class="credit-sep" aria-hidden="true">·</span>© 2026 Michael McClanahan (@tnvolman)</span></div>
 </footer>
+<audio id="chapteraudio" preload="none"></audio>
 <script type="module" src="app.js"></script>
 <script type="module" src="door-ui.js"></script>
 </body>
