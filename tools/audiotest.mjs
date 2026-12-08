@@ -1,7 +1,7 @@
 // Unit tests for the recorded chapter audio helpers. Run: node tools/audiotest.mjs
 import { readFileSync } from 'node:fs';
 import { readdirSync } from 'node:fs';
-import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, versePlayStart, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, keyStepSeconds, FADE_SECONDS, STOP_MARGIN, IOS_STOP_MARGIN, isIOS, stopMargin, verseStopPoint, msUntil } from '../audio.js';
+import { AUDIO_BASE, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, versePlayStart, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, keyStepSeconds, msUntil } from '../audio.js';
 
 let fails = 0;
 const check = (name, ok, info = '') => { console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + (info !== '' ? `  (${info})` : '')); if (!ok) fails++; };
@@ -40,7 +40,7 @@ const src = readFileSync(new URL('../audio.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 check('no "KJV" in audio.js or index.html', !src.includes('KJV') && !html.includes('KJV'));
 check('audio element uses preload="none"', /<audio id="chapteraudio" preload="none"[ >]/.test(html));
-check('audio element is crossorigin="anonymous" so the Web Audio fade can read the R2 file', /<audio id="chapteraudio"[^>]* crossorigin="anonymous"/.test(html));
+check('audio element is a plain <audio>, with no crossorigin attribute (no Web Audio path)', /<audio id="chapteraudio" preload="none"><\/audio>/.test(html) && !/crossorigin/.test(html));
 check('two centered controls (verse panel and chapter sheet)', (html.match(/data-caudio/g) || []).length === 2);
 
 // ---------- verse timings ----------
@@ -99,15 +99,15 @@ check('arrow step is 5 s, 1 s for spans under 10 s', keyStepSeconds(30) === 5 &&
 check('focus ring is removed for pointer focus only', /\.caudio-seek\.pointer-focus:focus\{outline:none\}/.test(css) && /\.caudio-seek:focus-visible\{outline/.test(css));
 check('phone slider touch area is at least 44 px', /@media \(max-width:640px\),\(pointer:coarse\)\{\.caudio-seek\{height:44px\}\}/.test(css));
 
-// ---------- stopping a verse early, with a fade ----------
-check('fade is 100 ms', FADE_SECONDS === 0.10);
-check('stop margin is 40 ms, 120 ms on iOS without a fade', STOP_MARGIN === 0.04 && IOS_STOP_MARGIN === 0.12);
-check('iPhone, iPad and iPadOS desktop mode are iOS', isIOS('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', 'iPhone', 5)
-  && isIOS('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)', 'iPad', 5) && isIOS('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)', 'MacIntel', 5));
-check('desktop Mac and Android are not iOS', !isIOS('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)', 'MacIntel', 0) && !isIOS('Mozilla/5.0 (Linux; Android 14)', 'Linux armv8l', 5));
-check('stop margin: 40 ms normally, 120 ms on iOS only when the sound cannot be faded',
-  stopMargin(false, true) === 0.04 && stopMargin(false, false) === 0.04 && stopMargin(true, true) === 0.04 && stopMargin(true, false) === 0.12);
-check('stop point is the verse end minus the margin, never before 0', verseStopPoint(4.84, 0.04) === 4.8 && verseStopPoint(0.02, 0.04) === 0);
+// ---------- stopping a verse at its end ----------
+const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+const webaudio = /AudioContext|createMediaElementSource|createGain|GainNode/;
+check('no Web Audio anywhere: no AudioContext, media element source or GainNode in app.js, audio.js or index.html',
+  !webaudio.test(app) && !webaudio.test(src) && !webaudio.test(html));
+check('nothing changes the element volume or mutes it', !/\.volume\s*=(?!=)/.test(app) && !/\.muted\s*=(?!=)/.test(app) && !/setValueAtTime|linearRampToValueAtTime/.test(app));
+const finish = app.slice(app.indexOf('function finishVerse()'), app.indexOf('function beginVerseStop('));
+check('the verse stops at the verse end itself (no early stop)', /chapterAudioEl\.currentTime >= verseEnd\) \{ finishVerse\(\); return; \}/.test(app)
+  && /stopAt = end;/.test(app) && !/stopPoint/.test(app), finish.length);
 check('ms until a target follows the media clock and the playback rate', msUntil(5, 4, 1) === 1000 && msUntil(5, 4, 2) === 500 && msUntil(4, 5, 1) === 0);
 
 // Psalm 23:1 now ends where its speech ends (4.84 s), before verse 2 starts (5.095 s).

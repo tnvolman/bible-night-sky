@@ -32,6 +32,13 @@ html:not(.library-links) .brandrow-end{display:none}
 #q{width:100%;padding:10px 14px;border-radius:22px;border:1px solid rgba(255,255,255,.14);background:var(--glass);color:var(--ink);font-size:16px;outline:none;backdrop-filter:blur(8px)}
 #q:focus{border-color:rgba(243,217,160,.6)}
 #q::placeholder{color:#8a93b0;opacity:1}
+#searchform{position:relative}
+#q::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none;display:none}
+#q.has-clear{padding-right:44px}
+#q-clear{position:absolute;top:50%;right:0;transform:translateY(-50%);width:44px;height:44px;padding:0;border:0;border-radius:50%;background:none;color:#c9d0e6;font-size:22px;line-height:1;display:flex;align-items:center;justify-content:center}
+#q-clear[hidden]{display:none}
+#q-clear:hover{color:var(--ink);border:0}
+#q-clear:focus-visible{outline:2px solid var(--doorway-gold);outline-offset:-4px}
 button{font:inherit;color:var(--ink);background:var(--glass);border:1px solid rgba(255,255,255,.14);border-radius:22px;padding:8px 14px;cursor:pointer;backdrop-filter:blur(8px)}
 button:hover{border-color:rgba(243,217,160,.6)}
 button:disabled{opacity:.45;cursor:default}

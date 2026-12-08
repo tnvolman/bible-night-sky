@@ -38,7 +38,8 @@ STATE = """(sel) => { const a = document.querySelector('#chapteraudio');
            slider: seek ? +seek.value : null, sliderType: seek ? seek.type : null,
            time: c ? c.querySelector('.caudio-time').textContent : null,
            label: c ? c.querySelector('.caudio-btn').getAttribute('aria-label') : null,
-           seekLabel: seek ? seek.getAttribute('aria-label') : null, valuetext: seek ? seek.getAttribute('aria-valuetext') : null }; }"""
+           seekLabel: seek ? seek.getAttribute('aria-label') : null, valuetext: seek ? seek.getAttribute('aria-valuetext') : null,
+           muted: a.muted, volume: a.volume, crossorigin: a.getAttribute('crossorigin') }; }"""
 
 def st(page, sel=PANEL):
     return page.evaluate(STATE, sel)
@@ -59,6 +60,7 @@ def new_page(b, viewport, mobile, block_timings=False):
     errors = []
     page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
     page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script("(() => { window.__audioContexts = 0; for (const n of ['AudioContext', 'webkitAudioContext']) { const C = window[n]; if (!C) continue; const W = function (...a) { window.__audioContexts++; return new C(...a); }; W.prototype = C.prototype; window[n] = W; } })()")
     if block_timings:
         page.route('**/timings/*.json', lambda r: r.abort())
     page.goto(f'http://127.0.0.1:{PORT}/index.html')
@@ -93,6 +95,9 @@ def verse_case(b, name, viewport, mobile, ref, slug, ch, vi):
     check(f'{name} {ref}: stops at the verse end, not the chapter end', abs(s['t'] - v_end) < 0.15 and s['t'] < s['dur'] - 1,
           f'stopped at {s["t"]:.2f}s, verse end {v_end}, chapter {s["dur"]:.2f}s')
     check(f'{name} {ref}: slider is at the end and the button offers play again', s['slider'] == 1000 and not s['playing'] and s['label'].startswith('Play'), f'slider {s["slider"]}, {s["label"]}')
+    check(f'{name} {ref}: after the stop: not muted, volume 1, plain <audio> (no crossorigin), no AudioContext made',
+          not s['muted'] and s['volume'] == 1 and s['crossorigin'] is None and page.evaluate('window.__audioContexts') == 0,
+          f'muted {s["muted"]}, volume {s["volume"]}, crossorigin {s["crossorigin"]}, AudioContexts {page.evaluate("window.__audioContexts")}')
     page.screenshot(path=f'{SHOTS}/{name}-{slug}{ch}-{vi+1}-verse-end.png')
 
     # restart after the end
@@ -100,8 +105,16 @@ def verse_case(b, name, viewport, mobile, ref, slug, ch, vi):
     page.wait_for_timeout(800)
     s = st(page)
     check(f'{name} {ref}: pressing play after the end starts the verse over', not s['paused'] and s['t'] < v_start + 1.5 and s['t'] >= v_start - LEAD - 0.1, f't={s["t"]:.2f}')
-    press(page, PANEL, mobile)  # pause
+    page.wait_for_timeout(600)
+    s = st(page)
+    check(f'{name} {ref}: while the replay plays: not muted, volume 1, no AudioContext made', not s['paused'] and not s['muted'] and s['volume'] == 1 and page.evaluate('window.__audioContexts') == 0,
+          f'paused {s["paused"]}, muted {s["muted"]}, volume {s["volume"]}, AudioContexts {page.evaluate("window.__audioContexts")}')
+    wait_paused(page, 30000)
     page.wait_for_timeout(300)
+    s = st(page)
+    check(f'{name} {ref}: the replay stops at the verse end, not muted, volume 1', abs(s['t'] - v_end) < 0.15 and not s['muted'] and s['volume'] == 1,
+          f'stopped at {s["t"]:.2f}s, verse end {v_end}, muted {s["muted"]}, volume {s["volume"]}')
+    check(f'{name} {ref}: slider shows the end after the replay', s['slider'] == 1000, s['slider'])
 
     # keyboard seek: Home, then arrows, then End
     page.focus(PANEL + ' .caudio-seek')

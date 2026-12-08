@@ -99,27 +99,8 @@ export function sliderTime(value, span) {
 
 // ---------- stopping a verse ----------
 // The verse end in the timing files is where the speech ends plus about 40 ms (the start of the pause before the
-// next verse). The player fades the sound out over the last FADE_SECONDS before a stop point, and the stop point
-// sits STOP_MARGIN before the verse end. On iPhone and iPad the element's volume cannot be changed, so unless the
-// sound can be faded through the Web Audio API, the stop point moves IOS_STOP_MARGIN early instead.
-export const FADE_SECONDS = 0.10;
-export const STOP_MARGIN = 0.04;
-export const IOS_STOP_MARGIN = 0.12;
-
-/** True for iPhone, iPad and iPod browsers (all WebKit), where audio.volume is read-only. */
-export function isIOS(ua = '', platform = '', maxTouchPoints = 0) {
-  return /iP(hone|ad|od)/.test(ua) || (platform === 'MacIntel' && maxTouchPoints > 1);
-}
-
-/** How far before the verse end playback is paused. */
-export function stopMargin(ios, canFade) {
-  return ios && !canFade ? IOS_STOP_MARGIN : STOP_MARGIN;
-}
-
-/** The stop point for a verse: its end minus the margin. */
-export function verseStopPoint(end, margin) {
-  return Math.max(0, end - margin);
-}
+// next verse), so playback pauses at the verse end itself. The sound plays through the plain <audio> element:
+// no Web Audio and no volume changes, so nothing can silence it.
 
 /** Milliseconds of wall-clock time until the media clock reaches target, at the given playback rate. */
 export function msUntil(target, current, rate = 1) {

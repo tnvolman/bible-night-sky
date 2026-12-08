@@ -6,7 +6,7 @@ import { chapterBounds, chapterTitle, nextChapter, prevChapter } from './chapter
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
-import { AUDIO_BASE, keyStepSeconds, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, FADE_SECONDS, isIOS, stopMargin, verseStopPoint, msUntil } from './audio.js';
+import { AUDIO_BASE, keyStepSeconds, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, msUntil } from './audio.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -998,7 +998,38 @@ addEventListener('keydown', (e) => {
   if (!panelEl.hidden) { e.preventDefault(); clearSelection(); }
 });
 $('#searchform').addEventListener('submit', (e) => { e.preventDefault(); search($('#q').value); });
-$('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); clearWord(); } });
+$('#q').addEventListener('input', () => { if (!$('#q').value) { closeList(); clearWord(); } syncSearchClear(); });
+
+// The × inside the right end of the search box: shown only while the box has text. A tap clears the text,
+// the lit stars and the results, and keeps focus in the box.
+const searchClearBtn = $('#q-clear');
+function syncSearchClear() {
+  const has = $('#q').value.length > 0;
+  if (searchClearBtn) searchClearBtn.hidden = !has;
+  $('#q').classList.toggle('has-clear', has);
+}
+if (searchClearBtn) {
+  // keep focus in the box: pressing the button must not move focus away from the input
+  searchClearBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+  searchClearBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  searchClearBtn.addEventListener('click', () => {
+    $('#q').value = '';
+    closeList();
+    clearWord();
+    syncSearchClear();
+    $('#q').focus({ preventScroll: true });
+  });
+}
+// Programmatic changes to the box (a tapped word, a shared word link, back to the full sky) update the × too.
+{
+  const q = $('#q'), desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  Object.defineProperty(q, 'value', {
+    configurable: true,
+    get() { return desc.get.call(this); },
+    set(v) { desc.set.call(this, v); syncSearchClear(); },
+  });
+  syncSearchClear();
+}
 
 // ---------- recorded audio ----------
 // One native <audio preload="none"> shared by the verse panel and the chapter sheet. The R2 manifest says
@@ -1085,10 +1116,11 @@ function controlTitle(c) {
 
 function paintChapterAudio() {
   if (!chapterAudioEl) return;
-  const cur = chapterAudioEl.currentTime;
   const playing = audioPlaying();
   for (const c of audioControls) {
     const span = controlSpan(c);
+    // a verse that stopped by itself shows its end, even if the clock stopped a few ms short of it
+    const cur = verseEnded && c.kind === 'panel' && verseSpanData ? span.end : chapterAudioEl.currentTime;
     const len = Math.max(0, span.end - span.start);
     const off = offsetInSpan(cur, span);
     const words = controlWords(c), title = controlTitle(c);
@@ -1112,16 +1144,34 @@ function stopChapterAudio(reset = false) {
   stopAt = null;
   if (reset) { pendingSeek = null; try { chapterAudioEl.currentTime = 0; } catch { /* not loaded yet */ } }
 }
+// A seek the browser has not applied yet. iPhone Safari can apply a seek late and, while playing, keep
+// reporting the old position until then. The verse stop must not read that old position: after a verse
+// stopped at its end, a replay seeks back to the verse start, and if the old end position were read the
+// verse would stop again at once and play nothing.
+let seekTarget = null;      // where the last seek asked to go
+let seekFrom = null;        // where the clock was when that seek was asked
 function seekAudio(t) {
-  if (chapterAudioEl.readyState >= 1) { try { chapterAudioEl.currentTime = t; pendingSeek = null; } catch { pendingSeek = t; } }
-  else pendingSeek = t;
+  seekFrom = chapterAudioEl.readyState >= 1 ? chapterAudioEl.currentTime : null;
+  seekTarget = t;
+  if (chapterAudioEl.readyState >= 1) { try { chapterAudioEl.currentTime = t; pendingSeek = null; } catch { pendingSeek = t; seekTarget = null; } }
+  else { pendingSeek = t; seekTarget = null; }
+}
+function seekPending() {
+  if (seekTarget === null || !chapterAudioEl) return false;
+  const cur = chapterAudioEl.currentTime;
+  if (Math.abs(cur - seekTarget) <= 0.25) { seekTarget = null; return false; }          // landed
+  // still on the old side of the target: the seek has not landed (or the browser says it is seeking)
+  if (chapterAudioEl.seeking) return true;
+  if (seekFrom !== null && ((seekFrom > seekTarget && cur > seekTarget) || (seekFrom < seekTarget && cur < seekTarget))) return true;
+  seekTarget = null;  // playback has moved on past the target
+  return false;
 }
 async function toggleAudio(c) {
   if (!chapterAudioEl || !audioKey || selected < 0) return;
   if (audioPlaying()) {
     if (c.kind === 'chapter' && stopAt !== null) { clearVerseStop(); stopAt = null; paintChapterAudio(); return; } // verse playing: one press continues as the chapter
     chapterAudioEl.pause();
-    if (stopAt !== null) { clearTimeout(stopTimer); stopTimer = null; clearTimeout(fadeTimer); fadeTimer = null; restoreLevel(); }
+    if (stopAt !== null) { clearTimeout(stopTimer); stopTimer = null; }
     return;
   }
   if (c.kind === 'panel' && !timingsSettled) {
@@ -1132,14 +1182,12 @@ async function toggleAudio(c) {
     timingsSettled = true;
   }
   const verseMode = c.kind === 'panel' && panelVerseMode();
-  setupFade();
-  resumeAudioCtx();
   const resumeVerse = stopAt !== null; // paused by hand in the middle of a verse
   if (!resumeVerse) clearVerseStop();
   stopAt = null;
   const span = controlSpan(c);
   const url = chapterUrl(audioKey);
-  if (chapterAudioEl.getAttribute('src') !== url) { chapterAudioEl.src = url; pendingSeek = null; }
+  if (chapterAudioEl.getAttribute('src') !== url) { chapterAudioEl.src = url; pendingSeek = null; seekTarget = null; }
   const from = playFrom(pendingSeek ?? chapterAudioEl.currentTime, span, chapterAudioEl.ended || verseEnded);
   verseEnded = false;
   if (Math.abs((pendingSeek ?? chapterAudioEl.currentTime) - from) > 0.01 || pendingSeek !== null) seekAudio(from);
@@ -1152,153 +1200,62 @@ async function toggleAudio(c) {
 for (const c of audioControls) c.btn.addEventListener('click', () => toggleAudio(c));
 
 // ---------- stopping at the end of a verse ----------
-// The verse end can fall between timeupdate events (about 250 ms apart), so the stop is scheduled with a timer
-// computed from the time remaining, and an animation-frame check backs the timer up. Playback pauses at
-// stopPoint = verse end - margin, after a short fade (FADE_SECONDS) that ends at the stop point, so a late
-// pause on a phone lands in the pause before the next verse rather than in its first word.
+// The verse end in the timing files is where the speech ends plus about 40 ms, inside the pause before the next
+// verse, so playback pauses at the verse end itself. The verse end can fall between timeupdate events (about
+// 250 ms apart), so the stop is scheduled with a timer computed from the time remaining, and an animation-frame
+// check backs the timer up. The sound plays through the plain <audio> element: no Web Audio, no volume changes.
 let verseEnd = null;        // the verse end from the timing file while verse-limited playback runs
-let stopPoint = null;       // where playback pauses: verseEnd - margin
-let stopTimer = null, fadeTimer = null;
+let stopTimer = null;
 let verseEnded = false;     // true after a verse stopped by itself, so the next press starts it over
-let fadeKind = null;        // 'webaudio' | 'element' | 'none'
-let audioCtx = null, gainNode = null;
-
-const IOS = isIOS(navigator.userAgent, navigator.platform, navigator.maxTouchPoints || 0);
-
-// Can the sound be faded? Try the Web Audio API first (works on iPhone and iPad, where audio.volume is
-// read-only). The R2 bucket allows cross-origin GET and HEAD, and the <audio> has crossorigin="anonymous".
-function setupFade() {
-  if (fadeKind !== null || !chapterAudioEl) return;
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (AC) {
-    try {
-      audioCtx = new AC();
-      const src = audioCtx.createMediaElementSource(chapterAudioEl);
-      gainNode = audioCtx.createGain();
-      src.connect(gainNode).connect(audioCtx.destination);
-      fadeKind = 'webaudio';
-    } catch { audioCtx = null; gainNode = null; }
-  }
-  if (fadeKind === null) {
-    // element volume: works unless the browser ignores it (iPhone, iPad)
-    let ok = false;
-    try { const v = chapterAudioEl.volume; chapterAudioEl.volume = 0.5; ok = Math.abs(chapterAudioEl.volume - 0.5) < 0.01; chapterAudioEl.volume = v; } catch { ok = false; }
-    fadeKind = ok && !IOS ? 'element' : 'none';
-  }
-  sky.audioFade = fadeKind;
-}
-function resumeAudioCtx() {
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-}
-function getLevel() {
-  if (fadeKind === 'webaudio') return gainNode.gain.value;
-  return chapterAudioEl ? chapterAudioEl.volume : 1;
-}
-function setLevel(v) {
-  v = Math.max(0, Math.min(1, v));
-  if (fadeKind === 'webaudio') {
-    const g = gainNode.gain, now = audioCtx.currentTime;
-    g.cancelScheduledValues(now); g.setValueAtTime(v, now);
-  } else if (fadeKind === 'element') {
-    try { chapterAudioEl.volume = v; } catch { /* read-only */ }
-  }
-}
-function fadeLevelTo(v, seconds) {
-  if (fadeKind === 'webaudio') {
-    const g = gainNode.gain, now = audioCtx.currentTime;
-    g.cancelScheduledValues(now); g.setValueAtTime(g.value, now);
-    g.linearRampToValueAtTime(v, now + Math.max(0.005, seconds));
-  } else if (fadeKind === 'element') {
-    // step the element volume down in small slices
-    const from = chapterAudioEl.volume, steps = Math.max(1, Math.round(seconds / 0.01));
-    let i = 0;
-    const tick = () => {
-      i++;
-      try { chapterAudioEl.volume = from + (v - from) * (i / steps); } catch { /* read-only */ }
-      if (i < steps && audioPlaying() && stopAt !== null) fadeTimer = setTimeout(tick, (seconds * 1000) / steps);
-    };
-    clearTimeout(fadeTimer);
-    fadeTimer = setTimeout(tick, (seconds * 1000) / steps);
-  }
-}
-function restoreLevel() {
-  clearTimeout(fadeTimer); fadeTimer = null;
-  if (fadeKind === 'webaudio' || fadeKind === 'element') setLevel(1);
-}
 
 function clearVerseStop() {
   clearTimeout(stopTimer); stopTimer = null;
-  verseEnd = null; stopPoint = null;
-  restoreLevel();
+  verseEnd = null;
 }
 
-/** Arm the timer and fade for the current verse stop point, from where playback is now. */
+/** Arm the stop timer for the current verse end, from where playback is now. */
 function armVerseStop() {
   clearTimeout(stopTimer); stopTimer = null;
-  clearTimeout(fadeTimer); fadeTimer = null;
-  if (!chapterAudioEl || stopAt === null || stopPoint === null || !audioPlaying()) return;
+  if (!chapterAudioEl || stopAt === null || verseEnd === null || !audioPlaying()) return;
   const rate = chapterAudioEl.playbackRate || 1;
   const cur = chapterAudioEl.currentTime;
-  if (cur >= stopPoint) { finishVerse(); return; }
-  const fadeStart = stopPoint - FADE_SECONDS;
-  if (fadeKind === 'webaudio') {
-    // schedule the fade on the audio clock now, so a late timer or frame cannot delay it
-    const g = gainNode.gain, now = audioCtx.currentTime;
-    const tFade = now + msUntil(fadeStart, cur, rate) / 1000;
-    const tStop = now + Math.max(0.005, msUntil(stopPoint, cur, rate) / 1000);
-    g.cancelScheduledValues(now);
-    if (tFade > now) { g.setValueAtTime(1, now); g.setValueAtTime(1, tFade); }
-    else g.setValueAtTime(Math.max(0, Math.min(1, (stopPoint - cur) / FADE_SECONDS)), now);
-    g.linearRampToValueAtTime(0, tStop);
-  } else if (fadeKind === 'element') {
-    if (cur >= fadeStart) fadeLevelTo(0, (stopPoint - cur) / rate);
-    else {
-      restoreLevel();
-      fadeTimer = setTimeout(() => { if (stopAt !== null && audioPlaying()) fadeLevelTo(0, FADE_SECONDS / rate); }, msUntil(fadeStart, cur, rate));
-    }
-  }
-  stopTimer = setTimeout(() => { stopTimer = null; checkVerseEnd(); }, msUntil(stopPoint, cur, rate));
+  if (!seekPending() && cur >= verseEnd) { finishVerse(); return; }
+  stopTimer = setTimeout(() => { stopTimer = null; checkVerseEnd(); }, msUntil(verseEnd, cur, rate));
 }
 
 function checkVerseEnd() {
-  if (!chapterAudioEl || stopAt === null || stopPoint === null || !audioPlaying()) return;
-  if (chapterAudioEl.currentTime >= stopPoint) { finishVerse(); return; }
-  // the timer fired early (clock drift or a stall): wait for the rest
+  if (!chapterAudioEl || stopAt === null || verseEnd === null || !audioPlaying()) return;
+  if (!seekPending() && chapterAudioEl.currentTime >= verseEnd) { finishVerse(); return; }
+  // the timer fired early (clock drift or a stall), or a seek back to the verse start has not landed yet: wait for the rest
   const rate = chapterAudioEl.playbackRate || 1;
-  clearTimeout(stopTimer);
-  stopTimer = setTimeout(() => { stopTimer = null; checkVerseEnd(); }, Math.max(5, msUntil(stopPoint, chapterAudioEl.currentTime, rate)));
+  stopTimer = setTimeout(() => { stopTimer = null; checkVerseEnd(); }, Math.max(5, msUntil(verseEnd, chapterAudioEl.currentTime, rate)));
 }
 
 function finishVerse() {
   if (!chapterAudioEl || verseEnd === null) return;
-  sky.verseStop = { pausedAt: chapterAudioEl.currentTime, verseEnd, stopPoint, fade: fadeKind, level: getLevel() }; // for the tests
+  sky.verseStop = { pausedAt: chapterAudioEl.currentTime, verseEnd }; // for the tests
   chapterAudioEl.pause();
-  const end = verseEnd;
-  clearTimeout(stopTimer); stopTimer = null;
-  clearTimeout(fadeTimer); fadeTimer = null;
-  stopAt = null; verseEnd = null; stopPoint = null;
+  clearVerseStop();
+  stopAt = null;
   verseEnded = true;
-  // show the verse as finished (slider at the end) and leave the position at the verse end
-  try { if (Math.abs(chapterAudioEl.currentTime - end) > 0.005) chapterAudioEl.currentTime = end; } catch { /* ignore */ }
-  restoreLevel();
+  // Show the verse as finished without seeking. A seek here could land late on iPhone, after the next press
+  // has already sought back to the verse start, and jump playback to the end again.
   paintChapterAudio();
 }
 
 /** Start limiting playback to one verse ending at end. */
 function beginVerseStop(end) {
-  setupFade();
   verseEnded = false;
   verseEnd = end;
   stopAt = end;
-  stopPoint = verseStopPoint(end, stopMargin(IOS, fadeKind !== 'none'));
   armVerseStop();
   requestAnimationFrame(watchVerseEnd);
 }
 
 // Backup for the timer: check the clock every animation frame while a verse plays.
 function watchVerseEnd() {
-  if (!chapterAudioEl || stopAt === null || stopPoint === null || !audioPlaying()) return;
-  if (chapterAudioEl.currentTime >= stopPoint) { finishVerse(); return; }
+  if (!chapterAudioEl || stopAt === null || verseEnd === null || !audioPlaying()) return;
+  if (!seekPending() && chapterAudioEl.currentTime >= verseEnd) { finishVerse(); return; }
   requestAnimationFrame(watchVerseEnd);
 }
 
@@ -1313,7 +1270,7 @@ for (const c of audioControls) {
       const verse = c.kind === 'panel' && panelVerseMode();
       if (verse) {
         if (stopAt === null) beginVerseStop(verseSpanData[1]);
-        else armVerseStop(); // re-time the stop and fade from the new position
+        else armVerseStop(); // re-time the stop from the new position
       } else if (stopAt !== null) { clearVerseStop(); stopAt = null; }
     } else if (verseEnded && Math.abs(t - controlSpan(c).end) > 0.01) {
       verseEnded = false; // moved away from the end while paused
@@ -1348,7 +1305,7 @@ for (const c of audioControls) {
 
 if (chapterAudioEl) {
   chapterAudioEl.addEventListener('loadedmetadata', () => {
-    if (pendingSeek !== null) { const t = pendingSeek; pendingSeek = null; try { chapterAudioEl.currentTime = t; } catch { /* ignore */ } }
+    if (pendingSeek !== null) { const t = pendingSeek; pendingSeek = null; seekTarget = t; try { chapterAudioEl.currentTime = t; } catch { /* ignore */ } }
     paintChapterAudio();
   });
   for (const ev of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'seeked']) {
