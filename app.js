@@ -6,7 +6,7 @@ import { chapterBounds, chapterTitle, nextChapter, prevChapter } from './chapter
 import { MIN_WORD, findWord, fold, hitIndex, isLightable, markRanges, nextHit, normalizeWord, perBook, prevHit, wordAt, wordParam, wordQuery } from './words.js';
 import { citeRef, localDateKey, tonightIndexes, verseOfTheNight } from './night.js';
 import { addStar, clearStars, constellationEdges, loadStars, saveStars } from './constellation.js';
-import { AUDIO_BASE, keyStepSeconds, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime } from './audio.js';
+import { AUDIO_BASE, keyStepSeconds, bookSlug, chapterKey, chapterUrl, hasChapter, progressOf, clockText, timingsUrl, verseTiming, spanFor, offsetInSpan, playFrom, sliderValue, sliderTime, FADE_SECONDS, isIOS, stopMargin, verseStopPoint, msUntil } from './audio.js';
 
 const $ = (s) => document.querySelector(s);
 const sky = (window.__sky = { ready: false, errors: [], afterFrame: [] });
@@ -544,7 +544,7 @@ function openChapter() {
     chapterOpener = a && a !== document.body && !chapterEl.contains(a) ? a : chapterBtn;
   }
   chapterEl.hidden = false;
-  if (audioPlaying() && stopAt !== null) stopAt = null; // a verse was playing: let it run on to the end of the chapter
+  if (audioPlaying() && stopAt !== null) { clearVerseStop(); stopAt = null; } // a verse was playing: let it run on to the end of the chapter
   fillChapter(selected);
   const b = chapterBounds(selected, chapterData());
   announce(`${chapterTitle(b, refName)}. ${b.count} verses.`);
@@ -1108,6 +1108,7 @@ function paintChapterAudio() {
 function stopChapterAudio(reset = false) {
   if (!chapterAudioEl) return;
   chapterAudioEl.pause();
+  clearVerseStop();
   stopAt = null;
   if (reset) { pendingSeek = null; try { chapterAudioEl.currentTime = 0; } catch { /* not loaded yet */ } }
 }
@@ -1118,8 +1119,9 @@ function seekAudio(t) {
 async function toggleAudio(c) {
   if (!chapterAudioEl || !audioKey || selected < 0) return;
   if (audioPlaying()) {
-    if (c.kind === 'chapter' && stopAt !== null) { stopAt = null; paintChapterAudio(); return; } // verse playing: one press continues as the chapter
+    if (c.kind === 'chapter' && stopAt !== null) { clearVerseStop(); stopAt = null; paintChapterAudio(); return; } // verse playing: one press continues as the chapter
     chapterAudioEl.pause();
+    if (stopAt !== null) { clearTimeout(stopTimer); stopTimer = null; clearTimeout(fadeTimer); fadeTimer = null; restoreLevel(); }
     return;
   }
   if (c.kind === 'panel' && !timingsSettled) {
@@ -1130,26 +1132,173 @@ async function toggleAudio(c) {
     timingsSettled = true;
   }
   const verseMode = c.kind === 'panel' && panelVerseMode();
-  stopAt = verseMode ? verseSpanData[1] : null;
+  setupFade();
+  resumeAudioCtx();
+  const resumeVerse = stopAt !== null; // paused by hand in the middle of a verse
+  if (!resumeVerse) clearVerseStop();
+  stopAt = null;
   const span = controlSpan(c);
   const url = chapterUrl(audioKey);
   if (chapterAudioEl.getAttribute('src') !== url) { chapterAudioEl.src = url; pendingSeek = null; }
-  const from = playFrom(pendingSeek ?? chapterAudioEl.currentTime, span, chapterAudioEl.ended);
+  const from = playFrom(pendingSeek ?? chapterAudioEl.currentTime, span, chapterAudioEl.ended || verseEnded);
+  verseEnded = false;
   if (Math.abs((pendingSeek ?? chapterAudioEl.currentTime) - from) > 0.01 || pendingSeek !== null) seekAudio(from);
   try { await chapterAudioEl.play(); } catch (e) { sky.errors.push(String(e)); }
+  if (verseMode) {
+    if (resumeVerse && verseEnd !== null) { stopAt = verseEnd; armVerseStop(); requestAnimationFrame(watchVerseEnd); }
+    else beginVerseStop(verseSpanData[1]);
+  }
 }
 for (const c of audioControls) c.btn.addEventListener('click', () => toggleAudio(c));
 
-// The verse ends between timeupdate events, so watch the clock every animation frame while a verse plays.
-function watchVerseEnd() {
-  if (!chapterAudioEl || stopAt === null || !audioPlaying()) return;
-  if (chapterAudioEl.currentTime >= stopAt) {
-    chapterAudioEl.pause();
-    try { chapterAudioEl.currentTime = stopAt; } catch { /* ignore */ }
-    stopAt = null;
-    paintChapterAudio();
-    return;
+// ---------- stopping at the end of a verse ----------
+// The verse end can fall between timeupdate events (about 250 ms apart), so the stop is scheduled with a timer
+// computed from the time remaining, and an animation-frame check backs the timer up. Playback pauses at
+// stopPoint = verse end - margin, after a short fade (FADE_SECONDS) that ends at the stop point, so a late
+// pause on a phone lands in the pause before the next verse rather than in its first word.
+let verseEnd = null;        // the verse end from the timing file while verse-limited playback runs
+let stopPoint = null;       // where playback pauses: verseEnd - margin
+let stopTimer = null, fadeTimer = null;
+let verseEnded = false;     // true after a verse stopped by itself, so the next press starts it over
+let fadeKind = null;        // 'webaudio' | 'element' | 'none'
+let audioCtx = null, gainNode = null;
+
+const IOS = isIOS(navigator.userAgent, navigator.platform, navigator.maxTouchPoints || 0);
+
+// Can the sound be faded? Try the Web Audio API first (works on iPhone and iPad, where audio.volume is
+// read-only). The R2 bucket allows cross-origin GET and HEAD, and the <audio> has crossorigin="anonymous".
+function setupFade() {
+  if (fadeKind !== null || !chapterAudioEl) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (AC) {
+    try {
+      audioCtx = new AC();
+      const src = audioCtx.createMediaElementSource(chapterAudioEl);
+      gainNode = audioCtx.createGain();
+      src.connect(gainNode).connect(audioCtx.destination);
+      fadeKind = 'webaudio';
+    } catch { audioCtx = null; gainNode = null; }
   }
+  if (fadeKind === null) {
+    // element volume: works unless the browser ignores it (iPhone, iPad)
+    let ok = false;
+    try { const v = chapterAudioEl.volume; chapterAudioEl.volume = 0.5; ok = Math.abs(chapterAudioEl.volume - 0.5) < 0.01; chapterAudioEl.volume = v; } catch { ok = false; }
+    fadeKind = ok && !IOS ? 'element' : 'none';
+  }
+  sky.audioFade = fadeKind;
+}
+function resumeAudioCtx() {
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+}
+function getLevel() {
+  if (fadeKind === 'webaudio') return gainNode.gain.value;
+  return chapterAudioEl ? chapterAudioEl.volume : 1;
+}
+function setLevel(v) {
+  v = Math.max(0, Math.min(1, v));
+  if (fadeKind === 'webaudio') {
+    const g = gainNode.gain, now = audioCtx.currentTime;
+    g.cancelScheduledValues(now); g.setValueAtTime(v, now);
+  } else if (fadeKind === 'element') {
+    try { chapterAudioEl.volume = v; } catch { /* read-only */ }
+  }
+}
+function fadeLevelTo(v, seconds) {
+  if (fadeKind === 'webaudio') {
+    const g = gainNode.gain, now = audioCtx.currentTime;
+    g.cancelScheduledValues(now); g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(v, now + Math.max(0.005, seconds));
+  } else if (fadeKind === 'element') {
+    // step the element volume down in small slices
+    const from = chapterAudioEl.volume, steps = Math.max(1, Math.round(seconds / 0.01));
+    let i = 0;
+    const tick = () => {
+      i++;
+      try { chapterAudioEl.volume = from + (v - from) * (i / steps); } catch { /* read-only */ }
+      if (i < steps && audioPlaying() && stopAt !== null) fadeTimer = setTimeout(tick, (seconds * 1000) / steps);
+    };
+    clearTimeout(fadeTimer);
+    fadeTimer = setTimeout(tick, (seconds * 1000) / steps);
+  }
+}
+function restoreLevel() {
+  clearTimeout(fadeTimer); fadeTimer = null;
+  if (fadeKind === 'webaudio' || fadeKind === 'element') setLevel(1);
+}
+
+function clearVerseStop() {
+  clearTimeout(stopTimer); stopTimer = null;
+  verseEnd = null; stopPoint = null;
+  restoreLevel();
+}
+
+/** Arm the timer and fade for the current verse stop point, from where playback is now. */
+function armVerseStop() {
+  clearTimeout(stopTimer); stopTimer = null;
+  clearTimeout(fadeTimer); fadeTimer = null;
+  if (!chapterAudioEl || stopAt === null || stopPoint === null || !audioPlaying()) return;
+  const rate = chapterAudioEl.playbackRate || 1;
+  const cur = chapterAudioEl.currentTime;
+  if (cur >= stopPoint) { finishVerse(); return; }
+  const fadeStart = stopPoint - FADE_SECONDS;
+  if (fadeKind === 'webaudio') {
+    // schedule the fade on the audio clock now, so a late timer or frame cannot delay it
+    const g = gainNode.gain, now = audioCtx.currentTime;
+    const tFade = now + msUntil(fadeStart, cur, rate) / 1000;
+    const tStop = now + Math.max(0.005, msUntil(stopPoint, cur, rate) / 1000);
+    g.cancelScheduledValues(now);
+    if (tFade > now) { g.setValueAtTime(1, now); g.setValueAtTime(1, tFade); }
+    else g.setValueAtTime(Math.max(0, Math.min(1, (stopPoint - cur) / FADE_SECONDS)), now);
+    g.linearRampToValueAtTime(0, tStop);
+  } else if (fadeKind === 'element') {
+    if (cur >= fadeStart) fadeLevelTo(0, (stopPoint - cur) / rate);
+    else {
+      restoreLevel();
+      fadeTimer = setTimeout(() => { if (stopAt !== null && audioPlaying()) fadeLevelTo(0, FADE_SECONDS / rate); }, msUntil(fadeStart, cur, rate));
+    }
+  }
+  stopTimer = setTimeout(() => { stopTimer = null; checkVerseEnd(); }, msUntil(stopPoint, cur, rate));
+}
+
+function checkVerseEnd() {
+  if (!chapterAudioEl || stopAt === null || stopPoint === null || !audioPlaying()) return;
+  if (chapterAudioEl.currentTime >= stopPoint) { finishVerse(); return; }
+  // the timer fired early (clock drift or a stall): wait for the rest
+  const rate = chapterAudioEl.playbackRate || 1;
+  clearTimeout(stopTimer);
+  stopTimer = setTimeout(() => { stopTimer = null; checkVerseEnd(); }, Math.max(5, msUntil(stopPoint, chapterAudioEl.currentTime, rate)));
+}
+
+function finishVerse() {
+  if (!chapterAudioEl || verseEnd === null) return;
+  sky.verseStop = { pausedAt: chapterAudioEl.currentTime, verseEnd, stopPoint, fade: fadeKind, level: getLevel() }; // for the tests
+  chapterAudioEl.pause();
+  const end = verseEnd;
+  clearTimeout(stopTimer); stopTimer = null;
+  clearTimeout(fadeTimer); fadeTimer = null;
+  stopAt = null; verseEnd = null; stopPoint = null;
+  verseEnded = true;
+  // show the verse as finished (slider at the end) and leave the position at the verse end
+  try { if (Math.abs(chapterAudioEl.currentTime - end) > 0.005) chapterAudioEl.currentTime = end; } catch { /* ignore */ }
+  restoreLevel();
+  paintChapterAudio();
+}
+
+/** Start limiting playback to one verse ending at end. */
+function beginVerseStop(end) {
+  setupFade();
+  verseEnded = false;
+  verseEnd = end;
+  stopAt = end;
+  stopPoint = verseStopPoint(end, stopMargin(IOS, fadeKind !== 'none'));
+  armVerseStop();
+  requestAnimationFrame(watchVerseEnd);
+}
+
+// Backup for the timer: check the clock every animation frame while a verse plays.
+function watchVerseEnd() {
+  if (!chapterAudioEl || stopAt === null || stopPoint === null || !audioPlaying()) return;
+  if (chapterAudioEl.currentTime >= stopPoint) { finishVerse(); return; }
   requestAnimationFrame(watchVerseEnd);
 }
 
@@ -1161,8 +1310,13 @@ for (const c of audioControls) {
     const span = controlSpan(c);
     const t = sliderTime(seek.value, span);
     if (audioPlaying()) { // a seek hands playback to this control's scope
-      stopAt = c.kind === 'panel' && panelVerseMode() ? verseSpanData[1] : null;
-      if (stopAt !== null) requestAnimationFrame(watchVerseEnd);
+      const verse = c.kind === 'panel' && panelVerseMode();
+      if (verse) {
+        if (stopAt === null) beginVerseStop(verseSpanData[1]);
+        else armVerseStop(); // re-time the stop and fade from the new position
+      } else if (stopAt !== null) { clearVerseStop(); stopAt = null; }
+    } else if (verseEnded && Math.abs(t - controlSpan(c).end) > 0.01) {
+      verseEnded = false; // moved away from the end while paused
     }
     seek.style.setProperty('--caudio-pct', (Number(seek.value) / 10).toFixed(2) + '%');
     const url = chapterUrl(audioKey);
@@ -1199,8 +1353,8 @@ if (chapterAudioEl) {
   });
   for (const ev of ['play', 'pause', 'ended', 'timeupdate', 'durationchange', 'seeked']) {
     chapterAudioEl.addEventListener(ev, () => {
-      if (ev === 'play' && stopAt !== null) requestAnimationFrame(watchVerseEnd);
-      if (ev === 'ended') stopAt = null;
+      if ((ev === 'play' || ev === 'seeked') && stopAt !== null) { armVerseStop(); requestAnimationFrame(watchVerseEnd); }
+      if (ev === 'ended') { clearVerseStop(); stopAt = null; }
       paintChapterAudio();
     });
   }
